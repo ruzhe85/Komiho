@@ -100,9 +100,23 @@ class ReaderPreferences(
 
     val doubleTapAnimSpeed: Preference<Int> = preferenceStore.getInt("pref_double_tap_anim_speed", 500)
 
-    val showPageNumber: Preference<Boolean> = preferenceStore.getBoolean("pref_show_page_number_key", true)
+    /**
+     * Komiho: 阅读器状态行总开关（issue #20 之前是「显示页码」，存储键沿用，
+     * 老用户原来的开关值直接生效）。开启后由 [statusItems] 决定显示哪些项及其顺序。
+     */
+    val showReaderStatusBar: Preference<Boolean> = preferenceStore.getBoolean("pref_show_page_number_key", true)
 
-    /** Komiho: 页码位置 —— 仅在 [showPageNumber] 开启时生效，默认居中（与旧行为一致）。 */
+    /**
+     * Komiho (issue #20): 状态行显示项，**逗号分隔的枚举名，列表顺序即显示顺序**
+     * （顺序由设置页 chip 的选择先后决定，不是枚举声明顺序）。默认只显示页码。
+     */
+    val statusItems: Preference<String> =
+        preferenceStore.getString("pref_reader_status_items", StatusItem.PAGE_NUMBER.name)
+
+    /**
+     * Komiho: 状态行位置（左下 / 居中 / 右下），默认居中。
+     * 对整行生效，与具体显示哪几项无关。
+     */
     val pageNumberPosition: Preference<PageNumberPosition> =
         preferenceStore.getEnum("pref_page_number_position", PageNumberPosition.CENTER)
 
@@ -569,11 +583,23 @@ class ReaderPreferences(
         WHITE_BLACK,
     }
 
-    /** Komiho: 页码位置（左下 / 居中 / 右下）。 */
+    /** Komiho: 状态行位置（左下 / 居中 / 右下）—— 对页码 / 时间 / 电量整行生效。 */
     enum class PageNumberPosition(val titleRes: StringResource) {
         LEFT(MR.strings.page_number_position_left),
         CENTER(MR.strings.page_number_position_center),
         RIGHT(MR.strings.page_number_position_right),
+    }
+
+    /**
+     * Komiho: 状态行可显示项。
+     *
+     * 选中项的**列表顺序**就是显示顺序（从左到右）；枚举声明顺序只用于设置页里
+     * 「未选中 chip」的排列。
+     */
+    enum class StatusItem(val titleRes: StringResource) {
+        PAGE_NUMBER(MR.strings.pref_status_item_page),
+        BATTERY(MR.strings.pref_status_item_battery),
+        CLOCK(MR.strings.pref_status_item_clock),
     }
 
     enum class TappingInvertMode(
@@ -696,6 +722,14 @@ class ReaderPreferences(
     }
 
     companion object {
+        /** 解析 [statusItems]：容错未知枚举名与重复项，保持写入顺序。 */
+        fun parseStatusItems(raw: String): List<StatusItem> =
+            raw.split(',')
+                .mapNotNull { name -> StatusItem.entries.firstOrNull { it.name == name } }
+                .distinct()
+
+        fun encodeStatusItems(items: List<StatusItem>): String = items.joinToString(",") { it.name }
+
         const val WEBTOON_PADDING_MIN = 0
         const val WEBTOON_PADDING_MAX = 25
 

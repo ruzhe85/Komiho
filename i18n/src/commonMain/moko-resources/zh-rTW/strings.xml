@@ -114,7 +114,14 @@
     <string name="ext_uninstall">解除安裝</string>
     <string name="pref_fullscreen">全螢幕</string>
     <string name="pref_double_tap_anim_speed">輕觸兩下動畫速度</string>
-    <string name="pref_show_page_number">顯示頁碼</string>
+    <string name="pref_status_bar">顯示狀態列</string>
+    <string name="pref_status_item_page">頁碼</string>
+    <string name="pref_status_item_battery">電量</string>
+    <string name="pref_status_item_clock">時間</string>
+    <string name="pref_status_position">位置</string>
+    <string name="page_number_position_left">左下</string>
+    <string name="page_number_position_center">置中</string>
+    <string name="page_number_position_right">右下</string>
     <string name="pref_custom_brightness">自訂螢幕亮度</string>
     <string name="pref_custom_color_filter">色彩濾鏡</string>
     <string name="pref_image_brightness">影像亮度</string>

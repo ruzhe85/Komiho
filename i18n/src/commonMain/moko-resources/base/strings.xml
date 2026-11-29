@@ -435,8 +435,11 @@
     <string name="pref_flash_style_white">White</string>
     <string name="pref_flash_style_white_black">White and Black</string>
     <string name="pref_double_tap_anim_speed">Double tap animation speed</string>
-    <string name="pref_show_page_number">Show page number</string>
-    <string name="pref_page_number_position">Page number position</string>
+    <string name="pref_status_bar">Show status bar</string>
+    <string name="pref_status_item_page">Page</string>
+    <string name="pref_status_item_battery">Battery</string>
+    <string name="pref_status_item_clock">Time</string>
+    <string name="pref_status_position">Position</string>
     <string name="page_number_position_left">Left</string>
     <string name="page_number_position_center">Center</string>
     <string name="page_number_position_right">Right</string>

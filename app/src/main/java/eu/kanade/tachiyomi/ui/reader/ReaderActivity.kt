@@ -468,8 +468,10 @@ class ReaderActivity : BaseActivity() {
 
     private fun ReaderActivityBinding.setComposeOverlay(): Unit = composeOverlay.setComposeContent {
         val state by viewModel.state.collectAsState()
-        val showPageNumber by readerPreferences.showPageNumber.collectAsState()
-        // Komiho: 页码位置（左下 / 居中 / 右下），仅「显示页码」开启时才会用到。
+        val showStatusBar by readerPreferences.showReaderStatusBar.collectAsState()
+        // Komiho (issue #20): 显示项及其顺序由设置页的 chip 选择顺序决定。
+        val statusItemsRaw by readerPreferences.statusItems.collectAsState()
+        val statusItems = remember(statusItemsRaw) { ReaderPreferences.parseStatusItems(statusItemsRaw) }
         val pageNumberPosition by readerPreferences.pageNumberPosition.collectAsState()
         // Komiho: E-Ink 皮肤已由 TachiyomiTheme 接管，这里把状态传给需要换纯色/描边的部件。
         val uiPreferences = remember { Injekt.get<UiPreferences>() }
@@ -483,8 +485,8 @@ class ReaderActivity : BaseActivity() {
         }
 
         Box(modifier = Modifier.fillMaxSize()) {
-            if (!state.menuVisible && showPageNumber) {
-                // Komiho: 页码位置可配（默认居中）。用 AbsoluteAlignment 表达「物理左右」，
+            if (!state.menuVisible && showStatusBar && statusItems.isNotEmpty()) {
+                // Komiho: 状态行位置可配（默认居中）。用 AbsoluteAlignment 表达「物理左右」，
                 // 不随排版方向（RTL 日漫）翻转 —— 设置项写的是「左下 / 右下」。
                 val indicatorAlignment: Alignment = when (pageNumberPosition) {
                     ReaderPreferences.PageNumberPosition.LEFT -> AbsoluteAlignment.BottomLeft
@@ -514,6 +516,7 @@ class ReaderActivity : BaseActivity() {
                         )
                         .navigationBarsPadding(),
                     einkMode = einkMode,
+                    items = statusItems,
                 )
             }
 

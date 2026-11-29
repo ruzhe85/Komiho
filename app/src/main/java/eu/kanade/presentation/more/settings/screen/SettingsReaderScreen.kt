@@ -8,6 +8,7 @@ import androidx.compose.ui.platform.LocalView
 import eu.kanade.domain.ui.UiPreferences
 import eu.kanade.presentation.more.settings.Preference
 import eu.kanade.presentation.reader.settings.ImageEnhancementSection
+import eu.kanade.presentation.reader.settings.ReaderStatusItemsChipRow
 import eu.kanade.tachiyomi.ui.reader.setting.ReaderBottomButton
 import eu.kanade.tachiyomi.ui.reader.setting.ReaderOrientation
 import eu.kanade.tachiyomi.ui.reader.setting.ReaderPreferences
@@ -91,8 +92,8 @@ object SettingsReaderScreen : SearchableSettings {
         // Komiho: E-Ink 模式下阅读背景恒为白（见 ReaderPreferences.effectiveReaderTheme），
         // 这一项直接隐藏 —— 留着只会让人以为「改了没生效」。
         val einkMode by remember { Injekt.get<UiPreferences>() }.einkMode.collectAsState()
-        // Komiho: 「页码位置」只在显示页码时出现。
-        val showPageNumber by readerPreferences.showPageNumber.collectAsState()
+        // Komiho: 状态行总开关；开启后才出现显示项与位置。
+        val showStatusBar by readerPreferences.showReaderStatusBar.collectAsState()
         return Preference.PreferenceGroup(
             title = stringResource(MR.strings.pref_category_display),
             preferenceItems = buildList {
@@ -139,20 +140,25 @@ object SettingsReaderScreen : SearchableSettings {
                         title = stringResource(MR.strings.pref_keep_screen_on),
                     ),
                 )
+                // Komiho (issue #20): 总开关「显示状态栏」；开启后选显示项（页码/电量/时间）与位置。
                 add(
                     Preference.PreferenceItem.SwitchPreference(
-                        preference = readerPreferences.showPageNumber,
-                        title = stringResource(MR.strings.pref_show_page_number),
+                        preference = readerPreferences.showReaderStatusBar,
+                        title = stringResource(MR.strings.pref_status_bar),
                     ),
                 )
-                // Komiho: 页码位置（左下 / 居中 / 右下）—— 仅在开启「显示页码」时出现，默认居中。
-                if (showPageNumber) {
+                if (showStatusBar) {
+                    add(
+                        Preference.PreferenceItem.CustomPreference {
+                            ReaderStatusItemsChipRow(preferences = readerPreferences)
+                        },
+                    )
                     add(
                         Preference.PreferenceItem.ListPreference(
                             preference = readerPreferences.pageNumberPosition,
                             entries = ReaderPreferences.PageNumberPosition.entries
                                 .associateWith { stringResource(it.titleRes) },
-                            title = stringResource(MR.strings.pref_page_number_position),
+                            title = stringResource(MR.strings.pref_status_position),
                         ),
                     )
                 }

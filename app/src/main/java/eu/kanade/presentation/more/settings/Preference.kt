@@ -155,8 +155,12 @@ sealed class Preference {
             override val onValueChanged: suspend (value: String) -> Unit = {}
         }
 
+        /**
+         * 任意自定义内容。注意：[title] 目前不参与渲染（仅满足 [PreferenceItem] 契约），
+         * 需要标题时由内容自己画（如 SettingsChipRow 的 labelRes），因此给默认空串。
+         */
         data class CustomPreference(
-            override val title: String,
+            override val title: String = "",
             val content: @Composable () -> Unit,
         ) : PreferenceItem<Unit, Unit>() {
             override val enabled: Boolean = true
