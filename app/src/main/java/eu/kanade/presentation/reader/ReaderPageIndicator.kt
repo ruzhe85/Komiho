@@ -34,7 +34,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import eu.kanade.presentation.theme.TachiyomiPreviewTheme
-import eu.kanade.tachiyomi.ui.reader.setting.StatusItem
+import eu.kanade.tachiyomi.ui.reader.setting.ReaderPreferences.StatusItem
 import java.util.Date
 import kotlinx.coroutines.delay
 
