@@ -6,11 +6,7 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.os.BatteryManager
 import android.text.format.DateFormat
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -30,7 +26,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.tooling.preview.PreviewLightDark
-import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import eu.kanade.presentation.theme.TachiyomiPreviewTheme
@@ -42,6 +37,9 @@ import kotlinx.coroutines.delay
  * Komiho: 阅读器状态行（页码 / 电量 / 时间）。
  *
  * [items] 的顺序就是显示顺序（从左到右），由设置页的 chip 选择顺序决定；空列表不渲染。
+ *
+ * 注意：这里**不按 E-Ink 模式换样式** —— 白底不透明小牌会盖住画面，
+ * 统一用「浅色字 + 深色描边」，在深色/白色漫画页上都能读，也保持轻量。
  */
 @Composable
 fun ReaderPageIndicator(
@@ -49,9 +47,6 @@ fun ReaderPageIndicator(
     totalPages: Int,
     items: List<StatusItem>,
     modifier: Modifier = Modifier,
-    // Komiho: E-Ink 阅读背景恒为白，原来的「浅灰字 + 深灰描边」在白底上几乎不可读，
-    // 改为白底黑字的描边小牌（issue #20）。
-    einkMode: Boolean = false,
 ) {
     val pagesLoaded = currentPage > 0 && totalPages > 0
     val clock = if (StatusItem.CLOCK in items) rememberClockText() else null
@@ -70,24 +65,6 @@ fun ReaderPageIndicator(
     }.joinToString("  ")
 
     if (text.isEmpty()) return
-
-    if (einkMode) {
-        // 外层只承接调用方的位置/边距（含 navigationBarsPadding），白底小牌只包住文字本身。
-        Box(contentAlignment = Alignment.Center, modifier = modifier) {
-            Text(
-                text = text,
-                color = MaterialTheme.colorScheme.onSurface,
-                fontSize = MaterialTheme.typography.bodySmall.fontSize,
-                fontWeight = FontWeight.Bold,
-                letterSpacing = 1.sp,
-                modifier = Modifier
-                    .background(MaterialTheme.colorScheme.surface, RoundedCornerShape(4.dp))
-                    .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(4.dp))
-                    .padding(horizontal = 8.dp, vertical = 2.dp),
-            )
-        }
-        return
-    }
 
     val style = TextStyle(
         color = Color(235, 235, 235),
@@ -118,7 +95,7 @@ fun ReaderPageIndicator(
 /**
  * 当前时间文本（跟随系统 12/24 小时制），**每分钟刷新一次**（对齐到整分）。
  *
- * 只在页码指示器可见期间组合；由于调用方仅在菜单隐藏时渲染，这段时间内每分钟一次的
+ * 只在状态行可见期间组合；由于调用方仅在菜单隐藏时渲染，这段时间内每分钟一次的
  * 小面积重绘在墨水屏上也是可接受的。
  */
 @Composable

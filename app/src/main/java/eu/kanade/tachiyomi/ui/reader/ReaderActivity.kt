@@ -473,9 +473,6 @@ class ReaderActivity : BaseActivity() {
         val statusItemsRaw by readerPreferences.statusItems.collectAsState()
         val statusItems = remember(statusItemsRaw) { ReaderPreferences.parseStatusItems(statusItemsRaw) }
         val pageNumberPosition by readerPreferences.pageNumberPosition.collectAsState()
-        // Komiho: E-Ink 皮肤已由 TachiyomiTheme 接管，这里把状态传给需要换纯色/描边的部件。
-        val uiPreferences = remember { Injekt.get<UiPreferences>() }
-        val einkMode by uiPreferences.einkMode.collectAsState()
         val settingsScreenModel = remember {
             ReaderSettingsScreenModel(
                 readerState = viewModel.state,
@@ -515,7 +512,6 @@ class ReaderActivity : BaseActivity() {
                             },
                         )
                         .navigationBarsPadding(),
-                    einkMode = einkMode,
                     items = statusItems,
                 )
             }
