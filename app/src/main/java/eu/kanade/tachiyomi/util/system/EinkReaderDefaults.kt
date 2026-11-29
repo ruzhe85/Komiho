@@ -88,7 +88,9 @@ object EinkReaderDefaults {
      *
      * 为什么是这一份：`KomihoTheme` 全局配色读的是 `KomgaPreferences.appTheme`，而全仓只有两处
      * 写它 —— 设置页的皮肤列表与 E-Ink 开关（都在 `KomgaMainActivity`）。Mihon 侧
-     * `UiPreferences.appTheme` 是另一份存储（驱动 Activity 的 XML 主题），开关从未写过，故不代管。
+     * `UiPreferences.appTheme` 是另一份存储（驱动 Activity 的 XML 主题），开关从未写过，故不代管；
+     * Mihon 侧 Compose 皮肤也不靠它 —— `TachiyomiTheme` 在 E-Ink 生效时直接强制 EINK_PURE
+     * （issue #20：此前只切了 Komga 壳，阅读器仍是 Monet/默认彩色皮肤）。
      *
      * **存量迁移**：原始档位版 e-ink 皮肤（枚举名 `EINK`）已下线，存量值一律迁到唯一那套
      * `EINK_PURE`。迁移放在最前面且无条件执行 —— 否则该值在枚举里已不存在，读皮肤时会

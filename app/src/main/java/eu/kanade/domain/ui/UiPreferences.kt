@@ -56,8 +56,10 @@ class UiPreferences(
      *    tonal elevation，在 16 级面板上会量化进同一级而糊成一片。）
      * 3. 阅读器按墨水屏灰阶渲染（见 `EinkGray`）—— 16 级量化 + 曲线，CPU-only 引擎。
      *
-     * 开关打开时**一次性**把 [appTheme] 写成 [AppTheme.EINK_PURE]（已是该皮肤时不动）；
-     * 关闭时皮肤保持不变（不擅自改回用户原选），因为关掉 AMOLED 之类我们一个值都不动。
+     * 开关打开时**一次性**把 Komga 侧 `KomgaPreferences.appTheme` 写成 [AppTheme.EINK_PURE]
+     * （已是该皮肤时不动）；关闭时皮肤保持不变（不擅自改回用户原选），因为关掉 AMOLED
+     * 之类我们一个值都不动。Mihon 侧 Compose 皮肤不写 [appTheme]，而是由 `TachiyomiTheme`
+     * 在模式生效时直接强制 EINK_PURE + 浅色（阅读器等界面走这条链路）。
      */
     val einkMode: Preference<Boolean> = preferenceStore.getBoolean("pref_eink_mode", false)
 

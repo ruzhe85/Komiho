@@ -5,6 +5,7 @@ import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialExpressiveTheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.platform.LocalContext
 import eu.kanade.domain.ui.UiPreferences
@@ -25,6 +26,7 @@ import eu.kanade.presentation.theme.colorscheme.TealTurqoiseColorScheme
 import eu.kanade.presentation.theme.colorscheme.TidalWaveColorScheme
 import eu.kanade.presentation.theme.colorscheme.YinYangColorScheme
 import eu.kanade.presentation.theme.colorscheme.YotsubaColorScheme
+import tachiyomi.presentation.core.util.collectAsState
 import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.get
 
@@ -35,9 +37,18 @@ fun TachiyomiTheme(
     content: @Composable () -> Unit,
 ) {
     val uiPreferences = Injekt.get<UiPreferences>()
+    // Komiho: E-Ink 模式接管**所有** Mihon 侧 Compose 界面的皮肤。
+    // 阅读器（ReaderActivity 的工具栏 / 设置弹窗 / 加载指示器）走的正是这里，而 E-Ink 开关
+    // 只写过 Komga 壳的 `KomgaPreferences.appTheme`（见 EinkReaderDefaults），于是开 E-Ink 后
+    // 阅读器仍是 Monet/默认彩色皮肤（issue #20）。这里统一收敛到 EINK_PURE + 强制浅色。
+    // 调用方显式指定 appTheme 时（主题预览卡片等）保持原样，不强行覆盖。
+    val einkMode by uiPreferences.einkMode.collectAsState()
+    val forceEink = einkMode && appTheme == null
     BaseTachiyomiTheme(
-        appTheme = appTheme ?: uiPreferences.appTheme.get(),
-        isAmoled = amoled ?: uiPreferences.themeDarkAmoled.get(),
+        appTheme = if (forceEink) AppTheme.EINK_PURE else (appTheme ?: uiPreferences.appTheme.get()),
+        isAmoled = if (forceEink) false else (amoled ?: uiPreferences.themeDarkAmoled.get()),
+        // E-Ink 下强制浅色：反射屏深色像脏灰，与 Komga 壳的 LIGHT 锁定口径一致。
+        isDark = if (forceEink) false else null,
         content = content,
     )
 }
@@ -47,22 +58,23 @@ fun TachiyomiPreviewTheme(
     appTheme: AppTheme = AppTheme.DEFAULT,
     isAmoled: Boolean = false,
     content: @Composable () -> Unit,
-) = BaseTachiyomiTheme(appTheme, isAmoled, content)
+) = BaseTachiyomiTheme(appTheme = appTheme, isAmoled = isAmoled, content = content)
 
 @Composable
 private fun BaseTachiyomiTheme(
     appTheme: AppTheme,
     isAmoled: Boolean,
+    isDark: Boolean? = null,
     content: @Composable () -> Unit,
 ) {
     val context = LocalContext.current
-    val isDark = isSystemInDarkTheme()
+    val dark = isDark ?: isSystemInDarkTheme()
     MaterialExpressiveTheme(
-        colorScheme = remember(appTheme, isDark, isAmoled) {
+        colorScheme = remember(appTheme, dark, isAmoled) {
             getThemeColorScheme(
                 context = context,
                 appTheme = appTheme,
-                isDark = isDark,
+                isDark = dark,
                 isAmoled = isAmoled,
             )
         },

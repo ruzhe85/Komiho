@@ -125,7 +125,9 @@ fun Context.createReaderThemeContext(): Context {
 
         val wrappedContext = ContextThemeWrapper(this, R.style.Theme_Tachiyomi)
         wrappedContext.applyOverrideConfiguration(overrideConf)
-        ThemingDelegate.getThemeResIds(preferences.appTheme.get(), preferences.themeDarkAmoled.get())
+        // Komiho: 走统一解析（E-Ink 生效时用固定的 E-Ink 主题），否则页面 holder 里的
+        // 进度环 / 错误按钮会沿用用户外观（Monet/默认蓝），在墨水屏上露出彩色控件。
+        ThemingDelegate.getThemeResIds(preferences)
             .forEach { wrappedContext.theme.applyStyle(it, true) }
         return wrappedContext
     }

@@ -1,0 +1,53 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!--
+      Komiho: E-Ink 模式的 XML 侧配色（issue #20）。
+
+      与 Compose 侧 `PureEinkColorScheme` 一一对应：只有黑与白，层级靠描边与反色，
+      中间灰只出现在「字与线」上（onSurfaceVariant 0x44 / outlineVariant 0x88）。
+
+      只定义在 `values`，**不提供 values-night**：E-Ink 模式的外观是定死的
+      （皮肤固定 EINK_PURE、强制浅色、无 AMOLED），系统深色下也必须拿到这同一套浅色值。
+    -->
+    <color name="eink_primary">#000000</color>
+    <color name="eink_onPrimary">#FFFFFF</color>
+    <color name="eink_primaryContainer">#000000</color>
+    <color name="eink_onPrimaryContainer">#FFFFFF</color>
+    <color name="eink_inversePrimary">#FFFFFF</color>
+
+    <color name="eink_secondary">#000000</color>
+    <color name="eink_onSecondary">#FFFFFF</color>
+    <color name="eink_secondaryContainer">#000000</color>
+    <color name="eink_onSecondaryContainer">#FFFFFF</color>
+
+    <color name="eink_tertiary">#000000</color>
+    <color name="eink_onTertiary">#FFFFFF</color>
+    <color name="eink_tertiaryContainer">#000000</color>
+    <color name="eink_onTertiaryContainer">#FFFFFF</color>
+
+    <color name="eink_error">#000000</color>
+    <color name="eink_onError">#FFFFFF</color>
+    <color name="eink_errorContainer">#FFFFFF</color>
+    <color name="eink_onErrorContainer">#000000</color>
+
+    <color name="eink_background">#FFFFFF</color>
+    <color name="eink_onBackground">#000000</color>
+    <color name="eink_surface">#FFFFFF</color>
+    <color name="eink_onSurface">#000000</color>
+    <color name="eink_surfaceVariant">#FFFFFF</color>
+    <color name="eink_onSurfaceVariant">#444444</color>
+
+    <color name="eink_outline">#000000</color>
+    <color name="eink_outlineVariant">#888888</color>
+
+    <color name="eink_inverseSurface">#000000</color>
+    <color name="eink_inverseOnSurface">#FFFFFF</color>
+    <color name="eink_surfaceDim">#FFFFFF</color>
+    <color name="eink_surfaceBright">#FFFFFF</color>
+
+    <color name="eink_surfaceContainerLowest">#FFFFFF</color>
+    <color name="eink_surfaceContainerLow">#FFFFFF</color>
+    <color name="eink_surfaceContainer">#FFFFFF</color>
+    <color name="eink_surfaceContainerHigh">#FFFFFF</color>
+    <color name="eink_surfaceContainerHighest">#FFFFFF</color>
+</resources>

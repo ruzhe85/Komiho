@@ -3,6 +3,7 @@ package tachiyomi.presentation.core.components
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.AnchoredDraggableDefaults
 import androidx.compose.foundation.gestures.AnchoredDraggableState
@@ -55,6 +56,9 @@ fun AdaptiveSheet(
     enableSwipeDismiss: Boolean,
     onDismissRequest: () -> Unit,
     modifier: Modifier = Modifier,
+    // Komiho: E-Ink 下弹窗背后不再压暗（dim = 0），白色面板贴白色漫画页会没有边界，
+    // 由调用方传入 1px 描边。默认 null = 与原来完全一致。
+    border: BorderStroke? = null,
     content: @Composable () -> Unit,
 ) {
     val density = LocalDensity.current
@@ -96,6 +100,7 @@ fun AdaptiveSheet(
                     .then(modifier),
                 shape = MaterialTheme.shapes.extraLarge,
                 color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                border = border,
                 content = {
                     BackHandler(
                         enabled = remember { derivedStateOf { alpha > 0f } }.value,
@@ -181,6 +186,7 @@ fun AdaptiveSheet(
                     .statusBarsPadding(),
                 shape = MaterialTheme.shapes.extraLarge,
                 color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                border = border,
                 content = {
                     BackHandler(
                         enabled = anchoredDraggableState.targetValue == 0,

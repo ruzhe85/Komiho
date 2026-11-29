@@ -9,14 +9,20 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.window.DialogWindowProvider
+import eu.kanade.domain.ui.UiPreferences
 import eu.kanade.presentation.components.TabbedDialog
 import eu.kanade.presentation.components.TabbedDialogPaddings
 import eu.kanade.tachiyomi.ui.reader.setting.ReaderSettingsScreenModel
 import tachiyomi.i18n.MR
 import tachiyomi.presentation.core.i18n.stringResource
+import tachiyomi.presentation.core.util.collectAsState
+import uy.kohesive.injekt.Injekt
+import uy.kohesive.injekt.api.get
 
 @Composable
 fun ReaderSettingsDialog(
@@ -33,6 +39,11 @@ fun ReaderSettingsDialog(
     )
     val pagerState = rememberPagerState { tabTitles.size }
 
+    // Komiho (issue #20): E-Ink 下取消弹窗背后的变暗遮罩 —— 50% 黑在墨水屏上会量化成
+    // 大片中灰，看着发花；弹窗本身已是纯白不透明 + 描边，足够和底图区分。
+    val uiPreferences = remember { Injekt.get<UiPreferences>() }
+    val einkMode by uiPreferences.einkMode.collectAsState()
+
     BoxWithConstraints {
         TabbedDialog(
             modifier = Modifier.heightIn(max = maxHeight * 0.75f),
@@ -45,12 +56,12 @@ fun ReaderSettingsDialog(
         ) { page ->
             val window = (LocalView.current.parent as? DialogWindowProvider)?.window
 
-            LaunchedEffect(pagerState.currentPage) {
+            LaunchedEffect(pagerState.currentPage, einkMode) {
                 if (pagerState.currentPage == 3) {
                     window?.setDimAmount(0f)
                     onHideMenus()
                 } else {
-                    window?.setDimAmount(0.5f)
+                    window?.setDimAmount(if (einkMode) 0f else 0.5f)
                     onShowMenus()
                 }
             }

@@ -551,6 +551,61 @@
         <item name="colorSurfaceContainerHighest">@color/monochrome_surfaceContainerHighest</item>
     </style>
 
+    <!--== E-Ink Theme ==-->
+    <!-- Komiho (issue #20): E-Ink 模式下外观是定死的（皮肤固定、强制浅色、无 AMOLED），
+         所以 XML 侧也给一套固定主题 —— 章节切换的进度环、加载失败页的 MaterialButton
+         等纯 View 控件以前沿用用户外观（Monet/默认蓝），在墨水屏上会露出彩色控件。
+         颜色只定义在 values（见 colors_eink.xml，无 values-night），系统深色下同样是这套浅色值。 -->
+    <style name="Theme.Tachiyomi.Eink" parent="Theme.Tachiyomi">
+        <!-- Theme Colors -->
+        <item name="colorPrimary">@color/eink_primary</item>
+        <item name="colorOnPrimary">@color/eink_onPrimary</item>
+        <item name="colorPrimaryContainer">@color/eink_primaryContainer</item>
+        <item name="colorOnPrimaryContainer">@color/eink_onPrimaryContainer</item>
+        <item name="colorPrimaryInverse">@color/eink_inversePrimary</item>
+        <item name="colorSecondary">@color/eink_secondary</item>
+        <item name="colorOnSecondary">@color/eink_onSecondary</item>
+        <item name="colorSecondaryContainer">@color/eink_secondaryContainer</item>
+        <item name="colorOnSecondaryContainer">@color/eink_onSecondaryContainer</item>
+        <item name="colorTertiary">@color/eink_tertiary</item>
+        <item name="colorOnTertiary">@color/eink_onTertiary</item>
+        <item name="colorTertiaryContainer">@color/eink_tertiaryContainer</item>
+        <item name="colorOnTertiaryContainer">@color/eink_onTertiaryContainer</item>
+        <item name="colorError">@color/eink_error</item>
+        <item name="colorOnError">@color/eink_onError</item>
+        <item name="colorErrorContainer">@color/eink_errorContainer</item>
+        <item name="colorOnErrorContainer">@color/eink_onErrorContainer</item>
+        <item name="android:colorBackground">@color/eink_background</item>
+        <item name="colorOnBackground">@color/eink_onBackground</item>
+        <item name="colorSurface">@color/eink_surface</item>
+        <item name="colorOnSurface">@color/eink_onSurface</item>
+        <item name="colorSurfaceVariant">@color/eink_surfaceVariant</item>
+        <item name="colorOnSurfaceVariant">@color/eink_onSurfaceVariant</item>
+        <item name="colorSurfaceInverse">@color/eink_inverseSurface</item>
+        <item name="colorOnSurfaceInverse">@color/eink_inverseOnSurface</item>
+        <item name="colorOutline">@color/eink_outline</item>
+        <item name="colorOutlineVariant">@color/eink_outlineVariant</item>
+        <item name="colorSurfaceDim">@color/eink_surfaceDim</item>
+        <item name="colorSurfaceBright">@color/eink_surfaceBright</item>
+        <item name="colorSurfaceContainerLowest">@color/eink_surfaceContainerLowest</item>
+        <item name="colorSurfaceContainerLow">@color/eink_surfaceContainerLow</item>
+        <item name="colorSurfaceContainer">@color/eink_surfaceContainer</item>
+        <item name="colorSurfaceContainerHigh">@color/eink_surfaceContainerHigh</item>
+        <item name="colorSurfaceContainerHighest">@color/eink_surfaceContainerHighest</item>
+
+        <!-- E-Ink 不需要 tonal 提亮：白底被染一层灰蓝就不纯了 -->
+        <item name="elevationOverlayColor">@android:color/transparent</item>
+        <!-- 窗口底色也定死为纯白，避免冷启动/转场瞬间露出主题默认底色 -->
+        <item name="android:windowBackground">@color/eink_background</item>
+        <!-- 定死浅色：系统栏图标必须深色 -->
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:windowLightNavigationBar" tools:targetApi="o_mr1">true</item>
+        <!-- 注意：不要在这里设 backgroundDimAmount=0。
+             该属性会被阅读器内**所有** Compose 弹窗继承（Dialog 窗口主题以 Activity 主题为底），
+             而只有「阅读设置」弹窗需要取消压暗 —— 那是 ReaderSettingsDialog 自己 setDimAmount(0f)
+             的定向行为。其它白色 sheet 失去压暗会与白色漫画页糊在一起。 -->
+    </style>
+
     <!--== AMOLED Mode Overlay ==-->
     <style name="ThemeOverlay.Tachiyomi.Amoled" parent="" />
 

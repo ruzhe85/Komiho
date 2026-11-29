@@ -1,6 +1,7 @@
 package eu.kanade.presentation.components
 
 import androidx.compose.animation.animateContentSize
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
@@ -27,10 +28,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.util.fastForEachIndexed
+import eu.kanade.domain.ui.UiPreferences
 import kotlinx.coroutines.launch
 import tachiyomi.i18n.MR
 import tachiyomi.presentation.core.components.material.TabText
 import tachiyomi.presentation.core.i18n.stringResource
+import tachiyomi.presentation.core.util.collectAsState
+import uy.kohesive.injekt.Injekt
+import uy.kohesive.injekt.api.get
 
 object TabbedDialogPaddings {
     val Horizontal = 24.dp
@@ -46,9 +51,14 @@ fun TabbedDialog(
     pagerState: PagerState = rememberPagerState { tabTitles.size },
     content: @Composable (Int) -> Unit,
 ) {
+    // Komiho: E-Ink 下阅读设置弹窗取消了背景变暗，白色面板需要 1px 描边才不会和
+    // 白色漫画页糊在一起（issue #20）。
+    val uiPreferences = remember { Injekt.get<UiPreferences>() }
+    val einkMode by uiPreferences.einkMode.collectAsState()
     AdaptiveSheet(
         modifier = modifier,
         onDismissRequest = onDismissRequest,
+        border = if (einkMode) BorderStroke(1.dp, MaterialTheme.colorScheme.outline) else null,
     ) {
         val scope = rememberCoroutineScope()
 

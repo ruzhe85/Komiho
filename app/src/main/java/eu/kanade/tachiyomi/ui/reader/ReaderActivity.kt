@@ -261,6 +261,7 @@ class ReaderActivity : BaseActivity() {
         // Komiho (2026-10-26): 系统栏完全透明。`enableEdgeToEdge()` 的默认样式会在导航栏底
         // 铺一层 scrim（浅色模式下是灰白），E-Ink 纯色档里那块灰底就是它 —— 内容区是纯色，
         // 栏位却更灰，边界很明显。这里两边都给透明，由内容自己透上来。
+        val einkMode = Injekt.get<UiPreferences>().isEinkModeActive
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.auto(
                 android.graphics.Color.TRANSPARENT,
@@ -271,6 +272,12 @@ class ReaderActivity : BaseActivity() {
                 android.graphics.Color.TRANSPARENT,
             ),
         )
+        if (einkMode) {
+            // E-Ink 强制浅色：系统栏透明 + 白色阅读底，图标必须是深色，否则白底上看不见。
+            // enableEdgeToEdge 的深浅判定发生在 localNightMode 生效之前，这里显式覆盖。
+            windowInsetsController.isAppearanceLightStatusBars = true
+            windowInsetsController.isAppearanceLightNavigationBars = true
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             window.isNavigationBarContrastEnforced = false
         }
@@ -464,6 +471,9 @@ class ReaderActivity : BaseActivity() {
         val showPageNumber by readerPreferences.showPageNumber.collectAsState()
         // Komiho: 页码位置（左下 / 居中 / 右下），仅「显示页码」开启时才会用到。
         val pageNumberPosition by readerPreferences.pageNumberPosition.collectAsState()
+        // Komiho: E-Ink 皮肤已由 TachiyomiTheme 接管，这里把状态传给需要换纯色/描边的部件。
+        val uiPreferences = remember { Injekt.get<UiPreferences>() }
+        val einkMode by uiPreferences.einkMode.collectAsState()
         val settingsScreenModel = remember {
             ReaderSettingsScreenModel(
                 readerState = viewModel.state,
@@ -503,6 +513,7 @@ class ReaderActivity : BaseActivity() {
                             },
                         )
                         .navigationBarsPadding(),
+                    einkMode = einkMode,
                 )
             }
 
@@ -957,6 +968,10 @@ class ReaderActivity : BaseActivity() {
             return
         }
 
+        // Komiho: E-Ink 下工具栏/进度条走不透明纯色分支（见 ReaderAppBars）。
+        val uiPreferences = remember { Injekt.get<UiPreferences>() }
+        val einkMode by uiPreferences.einkMode.collectAsState()
+
         // SY: Komga 内部 scheme 源无真实网页地址，隐藏 WebView/浏览器/分享 三类辅助按钮
         val readerSource = viewModel.getSource()
         val isHttpSource = readerSource is HttpSource && readerSource.id != KomgaSource.ID
@@ -1146,6 +1161,8 @@ class ReaderActivity : BaseActivity() {
             },
             onClickShiftPage = ::shiftDoublePages,
             // SY <--
+            // Komiho: E-Ink 下工具栏/进度条改不透明纯色 + 描边。
+            einkMode = einkMode,
         )
     }
 
@@ -1517,8 +1534,15 @@ class ReaderActivity : BaseActivity() {
         openingHint = TextView(this).apply {
             text = getString(R.string.loading_opening)
             textSize = 14f
-            // 阅读器背景为深色，用浅灰保证可见；浅色背景下同为可读灰阶。
-            setTextColor(android.graphics.Color.LTGRAY)
+            // 阅读器背景为深色，用浅灰保证可见；E-Ink 阅读背景恒为白，浅灰会糊在白底上，
+            // 改用纯黑（issue #20）。
+            setTextColor(
+                if (Injekt.get<UiPreferences>().isEinkModeActive) {
+                    android.graphics.Color.BLACK
+                } else {
+                    android.graphics.Color.LTGRAY
+                },
+            )
             gravity = Gravity.CENTER
             isClickable = false
             isFocusable = false

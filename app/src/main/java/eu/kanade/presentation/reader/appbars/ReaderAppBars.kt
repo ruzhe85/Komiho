@@ -29,6 +29,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.LayoutDirection
@@ -105,10 +107,19 @@ fun ReaderAppBars(
     onClickPageLayout: () -> Unit,
     onClickShiftPage: () -> Unit,
     // SY <--
+    // Komiho: E-Ink 下工具栏改为不透明纯色 + 1px 描边（见下方背景取色）。
+    einkMode: Boolean = false,
 ) {
-    val backgroundColor = MaterialTheme.colorScheme
-        .surfaceColorAtElevation(3.dp)
-        .copy(alpha = if (isSystemInDarkTheme()) 0.9f else 0.95f)
+    // Komiho (issue #20): E-Ink 皮肤只有黑白，不能再沿用「tonal 提亮 + 0.95 alpha」——
+    // 那会同时造成透出底图与被压成浅灰。E-Ink 下直接用不透明 surface，靠 1px 描边分层。
+    val backgroundColor = if (einkMode) {
+        MaterialTheme.colorScheme.surface
+    } else {
+        MaterialTheme.colorScheme
+            .surfaceColorAtElevation(3.dp)
+            .copy(alpha = if (isSystemInDarkTheme()) 0.9f else 0.95f)
+    }
+    val outlineColor = MaterialTheme.colorScheme.outline
 
     Column(modifier = Modifier.fillMaxHeight()) {
         AnimatedVisibility(
@@ -116,7 +127,22 @@ fun ReaderAppBars(
             enter = slideInVertically(readerBarsSlideAnimationSpec) { -it } + fadeIn(readerBarsFadeAnimationSpec),
             exit = slideOutVertically(readerBarsSlideAnimationSpec) { -it } + fadeOut(readerBarsFadeAnimationSpec),
         ) {
-            Column {
+            Column(
+                modifier = if (einkMode) {
+                    // 顶栏组（标题栏 + 扩展工具）底边一条黑线，与白色漫画页分开。
+                    Modifier.drawBehind {
+                        val stroke = 1.dp.toPx()
+                        drawLine(
+                            color = outlineColor,
+                            start = Offset(0f, size.height - stroke / 2),
+                            end = Offset(size.width, size.height - stroke / 2),
+                            strokeWidth = stroke,
+                        )
+                    }
+                } else {
+                    Modifier
+                },
+            ) {
                 ReaderTopBar(
                     modifier = Modifier
                         .background(backgroundColor)
@@ -181,6 +207,7 @@ fun ReaderAppBars(
                                     totalPages = totalPages,
                                     onPageIndexChange = onPageIndexChange,
                                     onPageIndexChangeFinished = onPageIndexChangeFinished,
+                                    einkMode = einkMode,
                                 )
                             }
                         }
@@ -197,7 +224,23 @@ fun ReaderAppBars(
             enter = slideInVertically(readerBarsSlideAnimationSpec) { it } + fadeIn(readerBarsFadeAnimationSpec),
             exit = slideOutVertically(readerBarsSlideAnimationSpec) { it } + fadeOut(readerBarsFadeAnimationSpec),
         ) {
-            Column(verticalArrangement = Arrangement.spacedBy(MaterialTheme.padding.small)) {
+            Column(
+                modifier = if (einkMode) {
+                    // 底栏组（进度条 + 工具条）顶边一条黑线，与白色漫画页分开。
+                    Modifier.drawBehind {
+                        val stroke = 1.dp.toPx()
+                        drawLine(
+                            color = outlineColor,
+                            start = Offset(0f, stroke / 2),
+                            end = Offset(size.width, stroke / 2),
+                            strokeWidth = stroke,
+                        )
+                    }
+                } else {
+                    Modifier
+                },
+                verticalArrangement = Arrangement.spacedBy(MaterialTheme.padding.small),
+            ) {
                 if (chapterNavigatorType.isHorizontal()) {
                     ChapterNavigator(
                         type = chapterNavigatorType,
@@ -214,6 +257,7 @@ fun ReaderAppBars(
                         totalPages = totalPages,
                         onPageIndexChange = onPageIndexChange,
                         onPageIndexChangeFinished = onPageIndexChangeFinished,
+                        einkMode = einkMode,
                     )
                 }
                 ReaderBottomBar(

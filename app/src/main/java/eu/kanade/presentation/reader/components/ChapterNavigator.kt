@@ -1,6 +1,7 @@
 package eu.kanade.presentation.reader.components
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.PressInteraction
@@ -16,6 +17,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material.icons.Icons
@@ -27,6 +29,7 @@ import androidx.compose.material3.IconButtonColors
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.SliderState
 import androidx.compose.material3.Text
 import androidx.compose.material3.VerticalSlider
@@ -92,6 +95,8 @@ fun ChapterNavigator(
     // SY --> Komiho: 缩略图条显示数量（0–5，0 = 关闭），由设置页控制。
     thumbnailCount: Int = 0,
     // SY <--
+    // Komiho: E-Ink 下进度条改为不透明纯色 + 1px 描边（issue #20）。
+    einkMode: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     val haptic = LocalHapticFeedback.current
@@ -201,13 +206,29 @@ fun ChapterNavigator(
     val mainAxisPadding = if (isTabletUi) 24.dp else 8.dp
 
     // Match with toolbar background color set in ReaderActivity
-    val backgroundColor = MaterialTheme.colorScheme
-        .surfaceColorAtElevation(3.dp)
-        .copy(alpha = if (isSystemInDarkTheme()) 0.9f else 0.95f)
-    val buttonColor = IconButtonDefaults.filledIconButtonColors(
-        containerColor = backgroundColor,
-        disabledContainerColor = backgroundColor,
-    )
+    // Komiho (issue #20): E-Ink 下不能沿用「tonal 提亮 + 0.9/0.95 alpha」——会同时透出底图
+    // 并被压成浅灰。改为不透明 surface，靠 1px 描边分层；按钮内容色也要显式给黑，
+    // 否则 onPrimary 在纯白容器上是白色，图标会消失。
+    val backgroundColor = if (einkMode) {
+        MaterialTheme.colorScheme.surface
+    } else {
+        MaterialTheme.colorScheme
+            .surfaceColorAtElevation(3.dp)
+            .copy(alpha = if (isSystemInDarkTheme()) 0.9f else 0.95f)
+    }
+    val buttonColor = if (einkMode) {
+        IconButtonDefaults.filledIconButtonColors(
+            containerColor = backgroundColor,
+            contentColor = MaterialTheme.colorScheme.onSurface,
+            disabledContainerColor = backgroundColor,
+            disabledContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    } else {
+        IconButtonDefaults.filledIconButtonColors(
+            containerColor = backgroundColor,
+            disabledContainerColor = backgroundColor,
+        )
+    }
 
     // SY --> Komiho: 用 Box 包裹；水平模式把预览条排在进度条上方（不遮挡），垂直模式浮在顶部。
     // 拖动期间不跳转 ⇒ currentPage / currentPageText 都不会变，页码会「卡住不更新」，
@@ -232,6 +253,7 @@ fun ChapterNavigator(
                         // 按下/拖动中不生成缩略图（只占位），松手后才加载。
                         loadImages = !gestureActive,
                         onPageClick = commitJump,
+                        einkMode = einkMode,
                         modifier = Modifier,
                     )
                 }
@@ -251,6 +273,7 @@ fun ChapterNavigator(
                     mainAxisPadding = mainAxisPadding,
                     backgroundColor = backgroundColor,
                     buttonColor = buttonColor,
+                    einkMode = einkMode,
                     modifier = Modifier,
                 )
             }
@@ -269,6 +292,7 @@ fun ChapterNavigator(
                 mainAxisPadding = mainAxisPadding,
                 backgroundColor = backgroundColor,
                 buttonColor = buttonColor,
+                einkMode = einkMode,
                 modifier = Modifier,
             )
             // SY --> 竖向模式预览条浮在顶部居中（不挡侧边竖向滑块）；默认不显示，按压进度条后才展开。
@@ -282,6 +306,7 @@ fun ChapterNavigator(
                     // 按下/拖动中不生成缩略图（只占位），松手后才加载。
                     loadImages = !gestureActive,
                     onPageClick = commitJump,
+                    einkMode = einkMode,
                     modifier = Modifier.align(Alignment.TopCenter),
                 )
             }
@@ -303,6 +328,7 @@ private fun PagePreviewStrip(
     modelForPage: (Int) -> Any?,
     loadImages: Boolean,
     onPageClick: (Int) -> Unit,
+    einkMode: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     val screenWidth = LocalConfiguration.current.screenWidthDp.dp
@@ -317,7 +343,20 @@ private fun PagePreviewStrip(
         modifier = modifier
             .padding(horizontal = 12.dp, vertical = 8.dp)
             .clip(RoundedCornerShape(10.dp))
-            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.96f))
+            .background(
+                if (einkMode) {
+                    MaterialTheme.colorScheme.surface
+                } else {
+                    MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.96f)
+                },
+            )
+            .then(
+                if (einkMode) {
+                    Modifier.border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(10.dp))
+                } else {
+                    Modifier
+                },
+            )
             .padding(8.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
@@ -396,9 +435,24 @@ fun HorizontalChapterNavigator(
     mainAxisPadding: Dp,
     backgroundColor: Color,
     buttonColor: IconButtonColors,
+    einkMode: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     val layoutDirection = if (isRtl) LayoutDirection.Rtl else LayoutDirection.Ltr
+    val buttonBorder = if (einkMode) {
+        Modifier.border(1.dp, MaterialTheme.colorScheme.outline, CircleShape)
+    } else {
+        Modifier
+    }
+    val sliderColors = if (einkMode) {
+        SliderDefaults.colors(
+            thumbColor = MaterialTheme.colorScheme.onSurface,
+            activeTrackColor = MaterialTheme.colorScheme.onSurface,
+            inactiveTrackColor = MaterialTheme.colorScheme.outlineVariant,
+        )
+    } else {
+        SliderDefaults.colors()
+    }
 
     // We explicitly handle direction based on the reader viewer rather than the system direction
     CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
@@ -409,6 +463,7 @@ fun HorizontalChapterNavigator(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             FilledIconButton(
+                modifier = buttonBorder,
                 enabled = if (isRtl) enabledNext else enabledPrevious,
                 onClick = if (isRtl) onNextChapter else onPreviousChapter,
                 colors = buttonColor,
@@ -428,6 +483,13 @@ fun HorizontalChapterNavigator(
                             .weight(1f)
                             .clip(RoundedCornerShape(24.dp))
                             .background(backgroundColor)
+                            .then(
+                                if (einkMode) {
+                                    Modifier.border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(24.dp))
+                                } else {
+                                    Modifier
+                                },
+                            )
                             .padding(horizontal = 16.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
@@ -441,6 +503,7 @@ fun HorizontalChapterNavigator(
                                 .weight(1f)
                                 .padding(horizontal = 8.dp),
                             interactionSource = interactionSource,
+                            colors = sliderColors,
                         )
 
                         Text(text = totalPages.toString())
@@ -451,6 +514,7 @@ fun HorizontalChapterNavigator(
             }
 
             FilledIconButton(
+                modifier = buttonBorder,
                 enabled = if (isRtl) enabledPrevious else enabledNext,
                 onClick = if (isRtl) onPreviousChapter else onNextChapter,
                 colors = buttonColor,
@@ -481,8 +545,24 @@ fun VerticalChapterNavigator(
     mainAxisPadding: Dp,
     backgroundColor: Color,
     buttonColor: IconButtonColors,
+    einkMode: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
+    val buttonBorder = if (einkMode) {
+        Modifier.border(1.dp, MaterialTheme.colorScheme.outline, CircleShape)
+    } else {
+        Modifier
+    }
+    val sliderColors = if (einkMode) {
+        SliderDefaults.colors(
+            thumbColor = MaterialTheme.colorScheme.onSurface,
+            activeTrackColor = MaterialTheme.colorScheme.onSurface,
+            inactiveTrackColor = MaterialTheme.colorScheme.outlineVariant,
+        )
+    } else {
+        SliderDefaults.colors()
+    }
+
     Column(
         modifier = modifier
             .fillMaxHeight()
@@ -490,6 +570,7 @@ fun VerticalChapterNavigator(
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         FilledIconButton(
+            modifier = buttonBorder,
             enabled = enabledPrevious,
             onClick = onPreviousChapter,
             colors = buttonColor,
@@ -507,6 +588,13 @@ fun VerticalChapterNavigator(
                     .weight(1f)
                     .clip(RoundedCornerShape(24.dp))
                     .background(backgroundColor)
+                    .then(
+                        if (einkMode) {
+                            Modifier.border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(24.dp))
+                        } else {
+                            Modifier
+                        },
+                    )
                     .padding(vertical = 16.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
@@ -520,6 +608,7 @@ fun VerticalChapterNavigator(
                         .weight(1f)
                         .padding(vertical = 8.dp),
                     interactionSource = interactionSource,
+                    colors = sliderColors,
                 )
 
                 Text(text = totalPages.toString())
@@ -529,6 +618,7 @@ fun VerticalChapterNavigator(
         }
 
         FilledIconButton(
+            modifier = buttonBorder,
             enabled = enabledNext,
             onClick = onNextChapter,
             colors = buttonColor,
