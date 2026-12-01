@@ -6,7 +6,7 @@
 - New Reader status bar: choose to show page number / battery / time, with adjustable order and position
 - Improved Opening large remote files now asks for cache confirmation
 - Improved E-Ink mode: reader menus, progress bar and settings dialog use opaque solid colors
-- Improved Fit screen: "Automatically zoom into two-page spreads" is now off by default, so wide images are no longer auto-zoomed and cropped; re-enable it in Settings → Reader → Display
+- Improved Paged reading → Zoom mode → Fit screen: "Automatically zoom into wide images" is now "Automatically zoom into two-page spreads", off by default and can be enabled when needed
 - Fixed the CPU image-enhancement tier being wrongly treated as skipped
 
 ## v1.8.0 (2026-11-22)

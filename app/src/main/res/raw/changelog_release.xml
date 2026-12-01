@@ -6,7 +6,7 @@
         <changelogtext>[b]新增[/b] 阅读器状态栏：可选显示页码 / 电量 / 时间，支持调整顺序与位置</changelogtext>
         <changelogtext>[b]优化[/b] 远程大文件打开新增确认机制</changelogtext>
         <changelogtext>[b]优化[/b] E-Ink 模式显示：阅读器工具栏、进度条与设置弹窗改为纯色不透明</changelogtext>
-        <changelogtext>[b]优化[/b] 适应屏幕：默认关闭「自动放大跨页扫描」，横图不再被二次放大裁边（设置 → 阅读器 → 显示 可重新开启）</changelogtext>
+        <changelogtext>[b]优化[/b] 页漫-缩放模式-适应屏幕：自动放大横向图片调整为自动放大跨页扫描，默认关闭，按需开启</changelogtext>
         <changelogtext>[b]修复[/b] 图像增强 CPU 档被误判为跳过</changelogtext>
     </changelogversion>
     <changelogversion versionName="1.8.0" changeDate="November 22,2026">
