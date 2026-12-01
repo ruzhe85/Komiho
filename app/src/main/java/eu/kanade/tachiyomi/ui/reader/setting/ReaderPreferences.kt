@@ -183,7 +183,15 @@ class ReaderPreferences(
 
     val navigateToPan: Preference<Boolean> = preferenceStore.getBoolean("navigate_pan", true)
 
-    val landscapeZoom: Preference<Boolean> = preferenceStore.getBoolean("landscape_zoom", true)
+    /**
+     * Komiho: 「自动放大跨页扫描」。
+     *
+     * 默认关闭（2026-12-01）。跨页扫描只能靠宽高比猜：A4 横单页（1.414）与 A4 双页（1.414）、
+     * 3:2 横单页（1.5）与 3:4 双页（1.5）比例完全相同，阈值无法区分，边界附近会把单页横图
+     * 二次放大并裁边（"适应屏幕"先完整显示、500ms 后又放大）。功能保留，需要的用户可手动开启；
+     * 手动「适应宽度/适应高度」与双击放大始终可用。
+     */
+    val landscapeZoom: Preference<Boolean> = preferenceStore.getBoolean("landscape_zoom", false)
 
     val cropBordersWebtoon: Preference<Boolean> = preferenceStore.getBoolean("crop_borders_webtoon", false)
 

@@ -292,6 +292,12 @@ object SettingsReaderScreen : SearchableSettings {
                         .toMap(),
                     title = stringResource(MR.strings.pref_image_scale_type),
                 ),
+                // Komiho: 跨页扫描的自动放大只对「适应屏幕」生效，紧跟缩放方式，其它模式置灰。
+                Preference.PreferenceItem.SwitchPreference(
+                    preference = readerPreferences.landscapeZoom,
+                    title = stringResource(MR.strings.pref_landscape_zoom),
+                    enabled = imageScaleType == 1,
+                ),
                 Preference.PreferenceItem.ListPreference(
                     preference = readerPreferences.zoomStart,
                     entries = ReaderPreferences.ZoomStart
@@ -335,11 +341,6 @@ object SettingsReaderScreen : SearchableSettings {
                 // Komiho (2026-10-25): 点击翻页时长固定 400ms，不再提供滑条
                 // （见 PagerConfig.TAP_FLIP_DURATION_MS）。
                 // SY <--
-                Preference.PreferenceItem.SwitchPreference(
-                    preference = readerPreferences.landscapeZoom,
-                    title = stringResource(MR.strings.pref_landscape_zoom),
-                    enabled = imageScaleType == 1,
-                ),
                 Preference.PreferenceItem.SwitchPreference(
                     preference = readerPreferences.navigateToPan,
                     title = stringResource(MR.strings.pref_navigate_pan),

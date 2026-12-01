@@ -1,5 +1,14 @@
 # Komiho Changelog
 
+## v1.9.0 (2026-12-01)
+
+- New 115 cloud drive source (direct OpenAPI access), with browsing, search and sorting; chapters and reading progress are synced
+- New Reader status bar: choose to show page number / battery / time, with adjustable order and position
+- Improved Opening large remote files now asks for cache confirmation
+- Improved E-Ink mode: reader menus, progress bar and settings dialog use opaque solid colors
+- Improved Fit screen: "Automatically zoom into two-page spreads" is now off by default, so wide images are no longer auto-zoomed and cropped; re-enable it in Settings → Reader → Display
+- Fixed the CPU image-enhancement tier being wrongly treated as skipped
+
 ## v1.8.0 (2026-11-22)
 
 - New Reader filters: image brightness, image contrast and gamma

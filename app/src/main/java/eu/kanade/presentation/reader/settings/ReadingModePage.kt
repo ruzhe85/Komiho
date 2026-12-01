@@ -106,6 +106,14 @@ private fun ColumnScope.PagerViewerSettings(screenModel: ReaderSettingsScreenMod
         }
     }
 
+    // Komiho: 跨页扫描的自动放大只对「适应屏幕」生效，所以紧跟在缩放方式下面，
+    // 其它模式下置灰（与全局 设置 → 阅读器 → 显示 的开关口径一致）。
+    CheckboxItem(
+        label = stringResource(MR.strings.pref_landscape_zoom),
+        pref = screenModel.preferences.landscapeZoom,
+        enabled = imageScaleType == 1,
+    )
+
     val zoomStart by screenModel.preferences.zoomStart.collectAsState()
     SettingsChipRow(MR.strings.pref_zoom_start) {
         ReaderPreferences.ZoomStart.mapIndexed { index, it ->
@@ -161,11 +169,6 @@ private fun ColumnScope.PagerViewerSettings(screenModel: ReaderSettingsScreenMod
             }
         }
     }
-
-    CheckboxItem(
-        label = stringResource(MR.strings.pref_landscape_zoom),
-        pref = screenModel.preferences.landscapeZoom,
-    )
 
     CheckboxItem(
         label = stringResource(MR.strings.pref_navigate_pan),
