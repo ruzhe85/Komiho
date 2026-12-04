@@ -20,6 +20,7 @@ import eu.kanade.tachiyomi.ui.reader.model.InsertPage
 import eu.kanade.tachiyomi.ui.reader.model.ReaderItem
 import eu.kanade.tachiyomi.ui.reader.model.ReaderPage
 import eu.kanade.tachiyomi.ui.reader.model.ViewerChapters
+import eu.kanade.tachiyomi.ui.reader.panel.PanelRepository
 import eu.kanade.tachiyomi.ui.reader.viewer.Viewer
 import eu.kanade.tachiyomi.ui.reader.viewer.ViewerNavigation.NavigationRegion
 import eu.kanade.tachiyomi.util.EnhanceBurst
@@ -83,6 +84,38 @@ abstract class PagerViewer(val activity: ReaderActivity) : Viewer {
     // 借鉴 webtoon「解码好了等你滑」：翻页选定后，后台提前把相邻页的
     // stream 物化/处理/增强预解码做完，holder 实例化时直接命中缓存。
     val preparedCache = PagerPreparedCache()
+
+    /**
+     * Komiho: 分镜检测元数据缓存。独立于 [preparedCache]，避免 3 项位图 LRU 把分镜结果顶掉。
+     * 检测失败、模型缺失都返回整页，不会阻断正常翻页。
+     */
+    val panelRepository = PanelRepository(activity.applicationContext)
+
+    /** 垂直 Pager 不做分镜；只有左右翻页的 Paged 支持。 */
+    open val supportsPanelReading: Boolean get() = true
+
+    fun panelKey(
+        page: ReaderPage,
+        extraPage: ReaderPage?,
+        forceSingle: Boolean = false,
+    ): PanelRepository.Key {
+        return PanelRepository.Key(
+            page = page,
+            extraPage = extraPage,
+            rightToLeft = this is R2LPagerViewer,
+            // 只有真正合成了一跨才按双页排序；fullPage/第二页无流时屏幕上仍是单页。
+            // forceSingle：双页 settle 失败时临时显示单页，检测结果必须写入单页 key，
+            // 不能和稍后完整跨页的 key 混用。
+            spread = !forceSingle &&
+                config.doublePages &&
+                extraPage != null &&
+                !page.fullPage &&
+                extraPage?.fullPage != true &&
+                extraPage?.stream != null,
+            invertDoublePages = config.invertDoublePages,
+            transformKey = config.panelGeometryFingerprint(),
+        )
+    }
 
     /**
      * Komiho: 宽页「居中留白」结果缓存。
@@ -282,6 +315,17 @@ abstract class PagerViewer(val activity: ReaderActivity) : Viewer {
         }
         config.bindRefreshAdapter { refreshAdapter() }
 
+        config.panelReadingChangedListener = { enabled ->
+            applyPanelZoom(enabled)
+            val page = currentPage as? ReaderPage
+            val holder = page?.let(::getPageHolder)
+            if (enabled) {
+                holder?.ensurePanelDetection()
+            } else {
+                holder?.disablePanelMode()
+            }
+        }
+
         // 基线：此刻适配器就是按这些设置建的，所以紧接着的首发回调不该触发重建。
         lastImageFingerprint = config.imageFingerprint()
 
@@ -303,6 +347,7 @@ abstract class PagerViewer(val activity: ReaderActivity) : Viewer {
         // Komiho (2026-10-25): 连点节奏不该跨会话残留（否则刚退出时的翻页速度会带进下一本）。
         EnhanceBurst.reset()
         pager.removeCallbacks(prewarmWhenQuiet)
+        panelRepository.close()
         scope.cancel()
     }
 
@@ -359,6 +404,13 @@ abstract class PagerViewer(val activity: ReaderActivity) : Viewer {
     fun applyDoubleTapZoom(enabled: Boolean) {
         for (i in 0 until pager.childCount) {
             (pager.getChildAt(i) as? PagerPageHolder)?.setDoubleTapZoomEnabled(enabled)
+        }
+    }
+
+    private fun applyPanelZoom(enabled: Boolean) {
+        val effective = enabled && supportsPanelReading
+        for (i in 0 until pager.childCount) {
+            (pager.getChildAt(i) as? PagerPageHolder)?.setPanelReadingEnabled(effective)
         }
     }
 
@@ -545,12 +597,18 @@ abstract class PagerViewer(val activity: ReaderActivity) : Viewer {
      *
      * 现在两个入口都走这里：先查缓存，再查「正在算」；命中就等它的结果，不重复烧推理。
      */
-    suspend fun prepareShared(page: ReaderPage, extraPage: ReaderPage?, viewHeight: Int): PagerPreparedPage? {
+    suspend fun prepareShared(
+        page: ReaderPage,
+        extraPage: ReaderPage?,
+        viewHeight: Int,
+        cacheResult: Boolean = true,
+    ): PagerPreparedPage? {
         val key = preparedCache.key(page, extraPage)
         preparedCache.get(key)?.let { return it }
 
+        val prepareGeneration = preparedCache.snapshotGeneration()
         val mine = CompletableDeferred<PagerPreparedPage?>()
-        val existing = preparedCache.beginInFlight(key, mine)
+        val existing = preparedCache.beginInFlight(key, mine, prepareGeneration)
         if (existing != null) {
             eu.kanade.tachiyomi.diagnostic.DiagLog.d(
                 "Waifu2xPrefetch",
@@ -558,18 +616,28 @@ abstract class PagerViewer(val activity: ReaderActivity) : Viewer {
             )
             return existing.await()
         }
+        var result: PagerPreparedPage? = null
         try {
-            val result = PagerPagePreparer.preparePure(
+            result = PagerPagePreparer.preparePure(
                 viewer = this,
                 page = page,
                 extraPage = extraPage,
                 viewHeight = viewHeight,
             )
-            result?.let { preparedCache.put(key, it) }
+            if (cacheResult) {
+                result?.let { preparedCache.putIfCurrent(key, it, prepareGeneration) }
+            }
             return result
         } finally {
             // 必须无条件结束登记：等待方可能正卡在 await 上，漏一次就会永久挂住。
-            preparedCache.endInFlight(key, preparedCache.get(key))
+            // 半页/旧几何结果不能作为可复用结果广播给等待方。
+            // 广播生产者自己的结果，而不是回查缓存：retryable 结果被 put 丢弃，
+            // 但它仍然应该交给同一时刻正在等的 holder，不能让对方退回完整旧管线。
+            preparedCache.endInFlight(
+                key = key,
+                mine = mine,
+                result = if (cacheResult) result else null,
+            )
         }
     }
 
@@ -630,10 +698,12 @@ abstract class PagerViewer(val activity: ReaderActivity) : Viewer {
             }
         }
 
+        // R2L 下 joinedItems 被 reverse，阅读下一页对应 position - 1。
+        val direction = if (this is R2LPagerViewer) -1 else 1
         val positions = if (enhancementOn) {
-            listOf(if (forward) pager.currentItem + 1 else pager.currentItem - 1)
+            listOf(pager.currentItem + if (forward) direction else -direction)
         } else {
-            listOf(pager.currentItem + 1, pager.currentItem - 1)
+            listOf(pager.currentItem + direction, pager.currentItem - direction)
         }
         for (position in positions) {
             val pair = adapter.joinedItems.getOrNull(position)
@@ -691,6 +761,25 @@ abstract class PagerViewer(val activity: ReaderActivity) : Viewer {
                             "enhanceMs=${prepared?.enhanceElapsedMillis} " +
                             "layoutApplied=${prepared?.layoutApplied}",
                     )
+
+                    // Komiho: 预热下一页的分镜；只对已应用最终布局的非动图页面检测，
+                    // 否则拿拆页/双页之前的源图算出的坐标会错位。
+                    val extraPage = pair.second as? ReaderPage
+                    if (prepared != null && prepared.layoutApplied && !prepared.isAnimated &&
+                        prepared.decodedBitmap != null &&
+                        config.panelReading && supportsPanelReading
+                    ) {
+                        val panelKey = panelKey(next, extraPage)
+                        if (panelRepository.cached(panelKey) == null) {
+                            panelRepository.request(
+                                key = panelKey,
+                                prepared = prepared,
+                                cropBorders = config.imageCropBorders,
+                                cropBordersAggressive = config.imageCropBordersAggressive,
+                                prewarm = true,
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -733,6 +822,8 @@ abstract class PagerViewer(val activity: ReaderActivity) : Viewer {
         pageFlip.end()
         // Remove listener so the change in item doesn't trigger it
         pager.removeOnPageChangeListener(pagerListener)
+        // Komiho: 章节切换后旧 ReaderPage 不应被分镜 LRU 继续持有，但不打断当前页检测。
+        panelRepository.invalidateCache()
 
         val forceTransition =
             config.alwaysShowChapterTransition ||
@@ -799,8 +890,15 @@ abstract class PagerViewer(val activity: ReaderActivity) : Viewer {
         // 关掉双击缩放后点击是「抬手即派发」，连点会连着排好几次翻页：动画被不断重定向，
         // 观感是一闪就过去；更要紧的是页面来不及解码 / 增强，状态会落到 skip 或 CPU 回退。
         if (isBusyWithFlip()) return
+        val holder = (currentPage as? ReaderPage)?.let(::getPageHolder)
+        // Komiho: 分镜优先。R2L 下右侧点击是“上一格”，所以 forward 要按阅读方向解释。
+        // 必须先于“是否最后一页”判断：最后一页仍然可能还有分镜/整页出场。
+        if (holder != null && holder.stepPanel(forward = this !is R2LPagerViewer)) {
+            return
+        }
+        // 检测还没完成时吞掉这一次点击，否则用户刚翻到页就立刻又翻走了。
+        if (holder != null && holder.isPanelDetectionPending()) return
         if (pager.currentItem != adapter.count - 1) {
-            val holder = (currentPage as? ReaderPage)?.let(::getPageHolder)
             if (holder != null && config.navigateToPan && holder.canPanRight()) {
                 holder.panRight()
             } else {
@@ -823,8 +921,14 @@ abstract class PagerViewer(val activity: ReaderActivity) : Viewer {
     protected open fun moveLeft() {
         // Komiho: 同上 —— 上一页还没翻完就忽略这次点击。
         if (isBusyWithFlip()) return
+        val holder = (currentPage as? ReaderPage)?.let(::getPageHolder)
+        // Komiho: R2L 下左侧点击是“下一格”。同样要先于第一页边界判断。
+        if (holder != null && holder.stepPanel(forward = this is R2LPagerViewer)) {
+            return
+        }
+        // 同 moveRight：检测在飞时不要把这一下当成翻页。
+        if (holder != null && holder.isPanelDetectionPending()) return
         if (pager.currentItem != 0) {
-            val holder = (currentPage as? ReaderPage)?.let(::getPageHolder)
             if (holder != null && config.navigateToPan && holder.canPanLeft()) {
                 holder.panLeft()
             } else {
@@ -884,6 +988,7 @@ abstract class PagerViewer(val activity: ReaderActivity) : Viewer {
             pageFlip.end()
             val currentItem = pager.currentItem
             preparedCache.clear() // SY: 图像配置变更（分割/裁剪/背景等）后旧结果全部失效
+            panelRepository.clear()
             clearWidePageCache()
             adapter.refresh()
             pager.adapter = adapter

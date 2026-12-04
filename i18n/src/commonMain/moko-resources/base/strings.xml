@@ -518,6 +518,8 @@
     <string name="scale_type_original_size">Original size</string>
     <string name="scale_type_smart_fit">Smart fit</string>
     <string name="pref_navigate_pan">Pan wide images</string>
+    <string name="pref_panel_reading">Panel reading (test)</string>
+    <string name="pref_panel_reading_summary">Tap to move through panels detected on the page. Falls back to whole-page reading when detection is unreliable.</string>
     <string name="pref_landscape_zoom">Automatically zoom into two-page spreads</string>
     <string name="pref_zoom_start">Zoom start position</string>
     <string name="zoom_start_automatic">Automatic</string>

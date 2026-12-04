@@ -99,6 +99,9 @@ class PagerPreparedCache(private val maxSize: Int = 3) {
     private val lock = Any()
     private val map = LinkedHashMap<Pair<ReaderPage, ReaderPage?>, PagerPreparedPage>(8, 0.75f, true)
 
+    /** 图像几何/配置代际；clear() 后旧 in-flight 结果不能写回。 */
+    private var generation = 0
+
     fun key(page: ReaderPage, extraPage: ReaderPage?): Pair<ReaderPage, ReaderPage?> = page to extraPage
 
     /**
@@ -110,27 +113,55 @@ class PagerPreparedCache(private val maxSize: Int = 3) {
      *
      * 现在两个入口都走 `PagerViewer.prepareShared()`：一个算、其他等结果。
      */
-    private val inFlight = HashMap<Pair<ReaderPage, ReaderPage?>, CompletableDeferred<PagerPreparedPage?>>()
+    private data class Pending(
+        val deferred: CompletableDeferred<PagerPreparedPage?>,
+        val generation: Int,
+    )
+
+    private val inFlight = HashMap<Pair<ReaderPage, ReaderPage?>, Pending>()
 
     /**
      * 登记「我在算这一页」。
      *
-     * @return 非 null = 别人已在算，调用方应 `await()` 它的结果而不是重算。
+     * @return 非 null = 同代际已有人算，调用方应 `await()` 它的结果而不是重算。
      */
     fun beginInFlight(
         key: Pair<ReaderPage, ReaderPage?>,
         mine: CompletableDeferred<PagerPreparedPage?>,
+        expectedGeneration: Int,
     ): CompletableDeferred<PagerPreparedPage?>? = synchronized(lock) {
         val existing = inFlight[key]
-        if (existing != null) return@synchronized existing
-        inFlight[key] = mine
+        if (existing != null) {
+            if (existing.generation == expectedGeneration) {
+                return@synchronized existing.deferred
+            }
+            if (existing.generation > expectedGeneration) {
+                // 新代际已经在算：旧调用方不要顶替它，直接等新结果。
+                return@synchronized existing.deferred
+            }
+            // 旧代际的等待方不能在 clear() 后继续等一个不会写回的半成品。
+            existing.deferred.complete(null)
+        }
+        inFlight[key] = Pending(mine, expectedGeneration)
         null
     }
 
     /** 结束登记并把结果广播给所有等待者。**必须在 finally 里调用**（含取消与异常）。 */
-    fun endInFlight(key: Pair<ReaderPage, ReaderPage?>, result: PagerPreparedPage?) {
-        val pending = synchronized(lock) { inFlight.remove(key) }
-        pending?.complete(result)
+    fun endInFlight(
+        key: Pair<ReaderPage, ReaderPage?>,
+        mine: CompletableDeferred<PagerPreparedPage?>,
+        result: PagerPreparedPage?,
+    ) {
+        val pending = synchronized(lock) {
+            val current = inFlight[key]
+            if (current?.deferred === mine) {
+                inFlight.remove(key)
+                current
+            } else {
+                null
+            }
+        }
+        pending?.deferred?.complete(result)
     }
 
     fun get(key: Pair<ReaderPage, ReaderPage?>): PagerPreparedPage? = synchronized(lock) {
@@ -145,6 +176,18 @@ class PagerPreparedCache(private val maxSize: Int = 3) {
             return null
         }
         value
+    }
+
+    fun snapshotGeneration(): Int = synchronized(lock) { generation }
+
+    fun putIfCurrent(
+        key: Pair<ReaderPage, ReaderPage?>,
+        value: PagerPreparedPage,
+        expectedGeneration: Int,
+    ): Boolean = synchronized(lock) {
+        if (generation != expectedGeneration) return@synchronized false
+        put(key, value)
+        true
     }
 
     fun put(key: Pair<ReaderPage, ReaderPage?>, value: PagerPreparedPage) = synchronized(lock) {
@@ -173,7 +216,17 @@ class PagerPreparedCache(private val maxSize: Int = 3) {
      */
     fun remove(key: Pair<ReaderPage, ReaderPage?>) = synchronized(lock) { map.remove(key) }
 
-    fun clear() = synchronized(lock) { map.clear() }
+    fun clear() {
+        val pending = synchronized(lock) {
+            generation++
+            map.clear()
+            val values = inFlight.values.map { it.deferred }
+            inFlight.clear()
+            values
+        }
+        // 不再让等待方拿到「改设置之前开始算」的结果。
+        pending.forEach { it.complete(null) }
+    }
 }
 
 /**

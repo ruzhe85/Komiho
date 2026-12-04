@@ -16,6 +16,9 @@
 *.o binary
 *.bin binary
 *.param binary
+*.tflite binary
+*.onnx binary
+*.mnn binary
 
 # Images
 *.webp binary

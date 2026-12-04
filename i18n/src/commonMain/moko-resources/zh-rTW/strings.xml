@@ -674,6 +674,8 @@
     <string name="action_show_manga">顯示作品</string>
     <string name="pref_landscape_zoom">自動放大跨頁掃描</string>
     <string name="pref_navigate_pan">導覽寬頁時先平移後翻頁</string>
+    <string name="pref_panel_reading">分鏡閱讀（測試）</string>
+    <string name="pref_panel_reading_summary">點擊後逐格閱讀頁面上的分鏡；偵測不可靠時自動退回整頁。</string>
     <string name="action_display_cover_only_grid">純封面格狀</string>
     <string name="pref_update_only_started">略過無已讀章節的作品</string>
     <string name="skipped_reason_completed">由於連載已完結，因此略過</string>

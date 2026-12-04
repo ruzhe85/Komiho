@@ -184,6 +184,17 @@ class ReaderPreferences(
     val navigateToPan: Preference<Boolean> = preferenceStore.getBoolean("navigate_pan", true)
 
     /**
+     * Komiho: 分镜阅读（测试）。
+     *
+     * 只对左右翻页的 Paged 阅读器生效。开启后点击优先逐格推进，检测失败/不可靠则静默退回
+     * 整页阅读；绝不因为检测失败挡住翻页。
+     */
+    val panelReading: Preference<Boolean> = preferenceStore.getBoolean(
+        "pref_panel_reading_test",
+        false,
+    )
+
+    /**
      * Komiho: 「自动放大跨页扫描」。
      *
      * 默认关闭（2026-12-01）。跨页扫描只能靠宽高比猜：A4 横单页（1.414）与 A4 双页（1.414）、

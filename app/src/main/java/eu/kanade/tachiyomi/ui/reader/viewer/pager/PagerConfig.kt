@@ -64,6 +64,17 @@ class PagerConfig(
     var navigateToPan = false
         private set
 
+    /**
+     * Komiho: 分镜阅读（测试）。
+     *
+     * 只改点击导航语义，不改图像像素，因此不接入 imagePropertyChangedListener，也不会
+     * 触发 adapter 重建 / 重新解码。垂直 Pager 与 Webtoon 不支持，由 viewer 侧拦掉。
+     */
+    var panelReading = readerPreferences.panelReading.get()
+        private set
+
+    var panelReadingChangedListener: ((Boolean) -> Unit)? = null
+
     var landscapeZoom = false
         private set
 
@@ -225,6 +236,12 @@ class PagerConfig(
         readerPreferences.navigateToPan
             .register({ navigateToPan = it })
 
+        readerPreferences.panelReading
+            .register(
+                { panelReading = it },
+                { panelReadingChangedListener?.invoke(it) },
+            )
+
         readerPreferences.landscapeZoom
             .register({ landscapeZoom = it }, { imagePropertyChangedListener?.invoke() })
 
@@ -371,6 +388,22 @@ class PagerConfig(
         // 而布局在 AUTOMATIC 下会随方向/展开变化 —— 不进指纹的话，横竖切换会复用
         // 上一方向切好/合并好的位图，表现就是"方向对了但页还是错的"。
         append('|').append(if (dualPageSplitActive) "split" else "merged")
+    }
+
+    /**
+     * Komiho: 分镜检测缓存只关心“页面几何”，不关心增强模型、亮度等像素设置。
+     * 拆页/合并/旋转/裁边/中缝都会改变最终显示内容，必须进入指纹。
+     */
+    fun panelGeometryFingerprint(): String = buildString {
+        append("split=").append(dualPageSplitActive)
+        append("|double=").append(doublePages)
+        append("|rotate=").append(dualPageRotateToFit)
+        append("|rotateInvert=").append(dualPageRotateToFitInvert)
+        append("|dualPageInvert=").append(dualPageInvert)
+        append("|invertDouble=").append(invertDoublePages)
+        append("|crop=").append(imageCropBorders)
+        append("|cropAggressive=").append(imageCropBordersAggressive)
+        append("|centerMargin=").append(centerMarginType)
     }
 
     override fun defaultNavigation(): ViewerNavigation {

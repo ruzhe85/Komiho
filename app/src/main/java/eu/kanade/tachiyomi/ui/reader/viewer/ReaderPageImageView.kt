@@ -134,6 +134,19 @@ open class ReaderPageImageView @JvmOverloads constructor(
     }
 
     /**
+     * Komiho: 分镜模式可在本页加载后随时开关，不能只依赖 onReady 时的 Config 快照。
+     * 关闭时不要压低用户当前的手动缩放，避免画面突然被强制拉回。
+     */
+    fun setPanelReadingEnabled(enabled: Boolean) {
+        config = config?.copy(panelReading = enabled)
+        val view = pageView as? SubsamplingScaleImageView ?: return
+        if (!view.isReady || view.minScale <= 0f) return
+        val target = view.minScale * if (enabled) PANEL_MAX_ZOOM_SCALE else MAX_ZOOM_SCALE
+        // 不强行压低当前 scale；只把后续可缩放上限恢复成普通 5×。
+        view.maxScale = target
+    }
+
+    /**
      * For automatic background. Will be set as background color when [onImageLoaded] is called.
      */
     var pageBackground: Drawable? = null
@@ -209,6 +222,70 @@ open class ReaderPageImageView @JvmOverloads constructor(
         onViewClicked?.invoke()
     }
 
+    /**
+     * Komiho: 聚焦一个归一化分镜框。返回 false 表示图片还没 ready，调用方可以稍后重试。
+     *
+     * 只放大、不裁切内容：目标缩放让整个矩形放进可视区，并保留少量边距。真正的裁切仍由
+     * SSIV 的缩放/平移完成，避免为了“填满屏幕”而把对白边缘切掉。
+     */
+    fun focusOnNormalizedRect(
+        left: Float,
+        top: Float,
+        right: Float,
+        bottom: Float,
+        durationMs: Long = PANEL_FOCUS_DURATION_MS,
+    ): Boolean {
+        val view = pageView as? SubsamplingScaleImageView ?: return false
+        if (!view.isReady || view.sWidth <= 0 || view.sHeight <= 0) return false
+        if (width <= 0 || height <= 0) return false
+        if (right <= left || bottom <= top) return false
+
+        val sourceWidth = view.sWidth.toFloat()
+        val sourceHeight = view.sHeight.toFloat()
+        val rect = RectF(
+            left.coerceIn(0f, 1f) * sourceWidth,
+            top.coerceIn(0f, 1f) * sourceHeight,
+            right.coerceIn(0f, 1f) * sourceWidth,
+            bottom.coerceIn(0f, 1f) * sourceHeight,
+        )
+        if (rect.width() <= 0f || rect.height() <= 0f) return false
+
+        val availableWidth = this.width * PANEL_FOCUS_PADDING
+        val availableHeight = this.height * PANEL_FOCUS_PADDING
+        val targetScale = minOf(
+            availableWidth / rect.width(),
+            availableHeight / rect.height(),
+        ).coerceIn(view.minScale, view.maxScale)
+
+        val animation = view.animateScaleAndCenter(
+            targetScale,
+            PointF(rect.centerX(), rect.centerY()),
+        ) ?: return false
+        animation
+            .withDuration(durationMs)
+            .withEasing(SubsamplingScaleImageView.EASE_IN_OUT_QUAD)
+            .withInterruptible(true)
+            .start()
+        return true
+    }
+
+    /** Komiho: 回到整页视图。 */
+    fun showFullPage(durationMs: Long = PANEL_FOCUS_DURATION_MS): Boolean {
+        val view = pageView as? SubsamplingScaleImageView ?: return false
+        if (!view.isReady || view.sWidth <= 0 || view.sHeight <= 0) return false
+        val targetScale = view.minScale.coerceAtMost(view.maxScale)
+        val animation = view.animateScaleAndCenter(
+            targetScale,
+            PointF(view.sWidth / 2f, view.sHeight / 2f),
+        ) ?: return false
+        animation
+            .withDuration(durationMs)
+            .withEasing(SubsamplingScaleImageView.EASE_IN_OUT_QUAD)
+            .withInterruptible(true)
+            .start()
+        return true
+    }
+
     open fun onPageSelected(forward: Boolean) {
         with(pageView as? SubsamplingScaleImageView) {
             if (this == null) return
@@ -236,6 +313,7 @@ open class ReaderPageImageView @JvmOverloads constructor(
         val config = config
         if (config != null &&
             config.landscapeZoom &&
+            !config.panelReading &&
             config.minimumScaleType == SCALE_TYPE_CENTER_INSIDE &&
             isSpreadAspectRatio() &&
             scale == minScale
@@ -503,8 +581,12 @@ open class ReaderPageImageView @JvmOverloads constructor(
     }
 
     private fun SubsamplingScaleImageView.setupZoom(config: Config?) {
-        // 5x zoom
-        maxScale = scale * MAX_ZOOM_SCALE
+        // 普通阅读 5x；分镜模式允许更大的自动聚焦倍数，否则小格会被截掉一部分。
+        maxScale = scale * if (config?.panelReading == true) {
+            PANEL_MAX_ZOOM_SCALE
+        } else {
+            MAX_ZOOM_SCALE
+        }
         // Komiho: 关闭「双击缩放」时把双击目标设成当前缩放 —— 双击等于不放大。
         // 配合 `Pager.tapImmediate`：没有双击判定后，点击翻页才能做到抬手即启动。
         doubleTapZoomEnabled = config?.doubleTapZoom != false
@@ -798,6 +880,8 @@ open class ReaderPageImageView @JvmOverloads constructor(
         val zoomDuration: Int,
         val minimumScaleType: Int = SCALE_TYPE_CENTER_INSIDE,
         val cropBorders: Boolean = false,
+        /** Komiho: 分镜模式开启时禁用横页自动放大，避免和分镜聚焦抢缩放。 */
+        val panelReading: Boolean = false,
         // Komiho: 深度裁剪边缘；单独为 true 无效果，解码器按 cropBorders && cropBordersAggressive 消费。
         val cropBordersAggressive: Boolean = false,
         val zoomStartPosition: ZoomStartPosition = ZoomStartPosition.CENTER,
@@ -819,6 +903,15 @@ open class ReaderPageImageView @JvmOverloads constructor(
 }
 
 private const val MAX_ZOOM_SCALE = 5F
+
+/** 分镜模式的最大自动聚焦倍数（相对整页 fit 比例）。 */
+private const val PANEL_MAX_ZOOM_SCALE = 10F
+
+/** 分镜聚焦动画时长。 */
+private const val PANEL_FOCUS_DURATION_MS = 280L
+
+/** 分镜取景保留边距：可用区域占视图的比例。 */
+private const val PANEL_FOCUS_PADDING = 0.92F
 
 /**
  * 「跨页扫描」的宽高比区间。

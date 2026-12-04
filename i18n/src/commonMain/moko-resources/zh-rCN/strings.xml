@@ -678,6 +678,8 @@
     <string name="action_display_cover_only_grid">封面网格</string>
     <string name="pref_landscape_zoom">自动放大跨页扫描</string>
     <string name="pref_navigate_pan">图片放大时先平移再翻页</string>
+    <string name="pref_panel_reading">分镜阅读（测试）</string>
+    <string name="pref_panel_reading_summary">点击后逐格阅读页面上的分镜；检测不可靠时自动退回整页。</string>
     <string name="pref_update_only_started">跳过尚未开始阅读的作品</string>
     <string name="skipped_reason_completed">已跳过，因为作品已完结</string>
     <string name="skipped_reason_not_caught_up">已跳过，因为有未读章节</string>
