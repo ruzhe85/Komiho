@@ -158,27 +158,14 @@ open class ReaderPageImageView @JvmOverloads constructor(
         view.maxScale = target
     }
 
-    /** Komiho: 整页分镜选择层。页面保持静止，只显示框和编号。 */
-    fun showPanelSelection(panels: List<Panel>, onSelected: (Int) -> Unit) {
-        panelSelectionOverlay.onPanelSelected = onSelected
+    /** Komiho: 整页分镜提示层。页面保持静止，只显示框和编号，不接管点击。 */
+    fun showPanelSelection(panels: List<Panel>) {
         panelSelectionOverlay.show(panels)
         panelSelectionOverlay.bringToFront()
     }
 
     fun hidePanelSelection() {
         panelSelectionOverlay.hide()
-    }
-
-    fun isPanelSelectionVisible(): Boolean {
-        return panelSelectionOverlay.visibility == View.VISIBLE
-    }
-
-    /** rawX/rawY 是屏幕坐标；用于顶层 tap 避免框内点击又被当成翻页/切格。 */
-    fun isPanelSelectionHit(rawX: Float, rawY: Float): Boolean {
-        if (!isPanelSelectionVisible()) return false
-        val location = IntArray(2)
-        panelSelectionOverlay.getLocationOnScreen(location)
-        return panelSelectionOverlay.containsPanel(rawX - location[0], rawY - location[1])
     }
 
     /**

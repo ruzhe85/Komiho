@@ -161,9 +161,7 @@ class PagerPageHolder(
     private var panelRetryCount = 0
     private var pageSelectedOnce = false
     private var pendingInitialFullPage = false
-    private var panelSelectionConsumed = false
     private val pendingPanelRetry = Runnable { ensurePanelDetection() }
-    private val clearPanelSelectionConsumed = Runnable { panelSelectionConsumed = false }
 
     init {
         // Komiho 诊断：记录 holder 实例身份 —— 用于判断「同一页被增强两次」是
@@ -269,7 +267,6 @@ class PagerPageHolder(
         panelSlot = 0
         panelPage = null
         hidePanelSelection()
-        panelSelectionConsumed = false
         pendingPanelFocus = false
         panelRetryCount = 0
         if (viewer.config.panelReading && viewer.supportsPanelReading) {
@@ -322,20 +319,6 @@ class PagerPageHolder(
             viewer.supportsPanelReading &&
             panelPage == null &&
             panelJob?.isActive == true
-    }
-
-    /** Pager 顶层 tap 在框选后可能还会收到同一次事件，必须吞掉。 */
-    fun consumePanelSelectionTap(): Boolean {
-        if (!panelSelectionConsumed) return false
-        panelSelectionConsumed = false
-        removeCallbacks(clearPanelSelectionConsumed)
-        return true
-    }
-
-    private fun markPanelSelectionConsumed() {
-        panelSelectionConsumed = true
-        removeCallbacks(clearPanelSelectionConsumed)
-        postDelayed(clearPanelSelectionConsumed, 250L)
     }
 
     fun disablePanelMode() {
@@ -466,13 +449,7 @@ class PagerPageHolder(
             hidePanelSelection()
             return
         }
-        showPanelSelection(result.panels) { index ->
-            if (index in result.panels.indices) {
-                markPanelSelectionConsumed()
-                panelSlot = index + 1
-                applyPanelSlot()
-            }
-        }
+        showPanelSelection(result.panels)
     }
 
     /**
@@ -495,7 +472,6 @@ class PagerPageHolder(
         // Komiho (2026-10-13): 离屏即取消待执行的补算——补算只为「停下来的那一页」服务。
         removeCallbacks(pendingReEnhance)
         removeCallbacks(pendingPanelRetry)
-        removeCallbacks(clearPanelSelectionConsumed)
     }
 
     private fun initProgressIndicator() {

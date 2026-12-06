@@ -255,15 +255,7 @@ abstract class PagerViewer(val activity: ReaderActivity) : Viewer {
         pager.id = R.id.reader_pager
         pager.adapter = adapter
         pager.addOnPageChangeListener(pagerListener)
-        pager.tapListener = tap@{ event ->
-            // 分镜框内的点击由 PanelSelectionOverlay 处理；Pager 顶层不能再切一格/翻页。
-            val panelHolder = (currentPage as? ReaderPage)?.let(::getPageHolder)
-            if (panelHolder?.consumePanelSelectionTap() == true) {
-                return@tap
-            }
-            if (panelHolder?.isPanelSelectionHit(event.rawX, event.rawY) == true) {
-                return@tap
-            }
+        pager.tapListener = { event ->
             val viewPosition = IntArray(2)
             pager.getLocationOnScreen(viewPosition)
             val viewPositionRelativeToWindow = IntArray(2)

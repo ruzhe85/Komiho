@@ -6,33 +6,27 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.RectF
 import android.graphics.Typeface
-import android.view.MotionEvent
 import android.view.View
 import eu.kanade.tachiyomi.ui.reader.panel.Panel
 
 /**
- * Komiho: 整页分镜选择层。
+ * Komiho: 整页分镜提示层。
  *
- * 页面保持静止，只在页面上画出检测框和编号；点击某个框后才进入对应分镜。
- * 它不负责缩放/移动页面，避免把“选择分镜”做成“镜头乱跑”。
+ * 只画检测框和编号，不接收点击/滑动；所有前进后退都由底层阅读器处理，
+ * 避免在翻页边缘误触分镜框跳到错误格子。
  */
 internal class PanelSelectionOverlayView(context: Context) : View(context) {
 
     private val density = resources.displayMetrics.density
 
     private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.argb(42, 0, 0, 0)
+        color = Color.argb(36, 0, 0, 0)
         style = Paint.Style.FILL
     }
     private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.argb(220, 255, 255, 255)
+        color = Color.argb(210, 255, 255, 255)
         style = Paint.Style.STROKE
         strokeWidth = 1.5f * density
-    }
-    private val selectedStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.rgb(255, 196, 0)
-        style = Paint.Style.STROKE
-        strokeWidth = 2.5f * density
     }
     private val numberPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.WHITE
@@ -46,30 +40,22 @@ internal class PanelSelectionOverlayView(context: Context) : View(context) {
     }
 
     private var panels: List<Panel> = emptyList()
-    private var selectedIndex = -1
-    private var pressed = false
-    private var downPanel = -1
-
-    var onPanelSelected: ((Int) -> Unit)? = null
 
     init {
         visibility = GONE
-        isClickable = true
+        isClickable = false
+        isFocusable = false
         setWillNotDraw(false)
     }
 
-    fun show(panels: List<Panel>, selected: Int = -1) {
+    fun show(panels: List<Panel>) {
         this.panels = panels
-        this.selectedIndex = selected
         visibility = VISIBLE
         invalidate()
     }
 
     fun hide() {
         panels = emptyList()
-        selectedIndex = -1
-        pressed = false
-        downPanel = -1
         visibility = GONE
         invalidate()
     }
@@ -82,10 +68,7 @@ internal class PanelSelectionOverlayView(context: Context) : View(context) {
         for ((index, panel) in panels.withIndex()) {
             val rect = panelRect(panel) ?: continue
             canvas.drawRect(rect, fillPaint)
-            canvas.drawRect(
-                rect,
-                if (index == selectedIndex) selectedStrokePaint else strokePaint,
-            )
+            canvas.drawRect(rect, strokePaint)
 
             // 编号放在框的左上角内侧，避免挡住画面中心的文字。
             val cx = (rect.left + radius + 3f * density)
@@ -96,64 +79,6 @@ internal class PanelSelectionOverlayView(context: Context) : View(context) {
             val baseline = cy - (numberPaint.descent() + numberPaint.ascent()) / 2f
             canvas.drawText((index + 1).toString(), cx, baseline, numberPaint)
         }
-    }
-
-    override fun onTouchEvent(event: MotionEvent): Boolean {
-        if (visibility != VISIBLE || panels.isEmpty()) return false
-
-        when (event.actionMasked) {
-            MotionEvent.ACTION_DOWN -> {
-                downPanel = panelAt(event.x, event.y)
-                pressed = downPanel >= 0
-                return pressed
-            }
-
-            MotionEvent.ACTION_MOVE -> {
-                if (!pressed) return false
-                return true
-            }
-
-            MotionEvent.ACTION_UP -> {
-                if (!pressed) return false
-                val index = panelAt(event.x, event.y)
-                pressed = false
-                downPanel = -1
-                if (index >= 0) {
-                    selectedIndex = index
-                    invalidate()
-                    onPanelSelected?.invoke(index)
-                    performClick()
-                    return true
-                }
-                return true
-            }
-
-            MotionEvent.ACTION_CANCEL -> {
-                pressed = false
-                downPanel = -1
-                return false
-            }
-        }
-        return false
-    }
-
-    /** 供 Pager 的顶层 tap 处理器判断“这一下是否已经被分镜框接管”。 */
-    fun containsPanel(x: Float, y: Float): Boolean {
-        return visibility == VISIBLE && panelAt(x, y) >= 0
-    }
-
-    override fun performClick(): Boolean {
-        super.performClick()
-        return true
-    }
-
-    private fun panelAt(x: Float, y: Float): Int {
-        // 重叠框必须命中阅读顺序靠前的那一个；反序命中会跳过 2 直接选 3。
-        for (index in panels.indices) {
-            val rect = panelRect(panels[index]) ?: continue
-            if (rect.contains(x, y)) return index
-        }
-        return -1
     }
 
     private fun panelRect(panel: Panel): RectF? {
