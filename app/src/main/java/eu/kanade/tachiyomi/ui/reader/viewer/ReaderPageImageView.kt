@@ -169,6 +169,18 @@ open class ReaderPageImageView @JvmOverloads constructor(
         panelSelectionOverlay.hide()
     }
 
+    fun isPanelSelectionVisible(): Boolean {
+        return panelSelectionOverlay.visibility == View.VISIBLE
+    }
+
+    /** rawX/rawY 是屏幕坐标；用于顶层 tap 避免框内点击又被当成翻页/切格。 */
+    fun isPanelSelectionHit(rawX: Float, rawY: Float): Boolean {
+        if (!isPanelSelectionVisible()) return false
+        val location = IntArray(2)
+        panelSelectionOverlay.getLocationOnScreen(location)
+        return panelSelectionOverlay.containsPanel(rawX - location[0], rawY - location[1])
+    }
+
     /**
      * For automatic background. Will be set as background color when [onImageLoaded] is called.
      */

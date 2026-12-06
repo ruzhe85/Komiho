@@ -161,7 +161,9 @@ class PagerPageHolder(
     private var panelRetryCount = 0
     private var pageSelectedOnce = false
     private var pendingInitialFullPage = false
+    private var panelSelectionConsumed = false
     private val pendingPanelRetry = Runnable { ensurePanelDetection() }
+    private val clearPanelSelectionConsumed = Runnable { panelSelectionConsumed = false }
 
     init {
         // Komiho 诊断：记录 holder 实例身份 —— 用于判断「同一页被增强两次」是
@@ -267,6 +269,7 @@ class PagerPageHolder(
         panelSlot = 0
         panelPage = null
         hidePanelSelection()
+        panelSelectionConsumed = false
         pendingPanelFocus = false
         panelRetryCount = 0
         if (viewer.config.panelReading && viewer.supportsPanelReading) {
@@ -288,7 +291,8 @@ class PagerPageHolder(
         val result = panelPage ?: return false
         if (!result.isUsable) return false
 
-        val lastSlot = result.panels.size + 1
+        // 最后一格继续向前直接交给 Pager 翻下一页，不再插入“出场整页”这一拍。
+        val lastSlot = result.panels.size
         panelSlot = panelSlot.coerceIn(0, lastSlot)
         val nextSlot = if (forward) panelSlot + 1 else panelSlot - 1
         if (nextSlot < 0 || nextSlot > lastSlot) return false
@@ -318,6 +322,20 @@ class PagerPageHolder(
             viewer.supportsPanelReading &&
             panelPage == null &&
             panelJob?.isActive == true
+    }
+
+    /** Pager 顶层 tap 在框选后可能还会收到同一次事件，必须吞掉。 */
+    fun consumePanelSelectionTap(): Boolean {
+        if (!panelSelectionConsumed) return false
+        panelSelectionConsumed = false
+        removeCallbacks(clearPanelSelectionConsumed)
+        return true
+    }
+
+    private fun markPanelSelectionConsumed() {
+        panelSelectionConsumed = true
+        removeCallbacks(clearPanelSelectionConsumed)
+        postDelayed(clearPanelSelectionConsumed, 250L)
     }
 
     fun disablePanelMode() {
@@ -437,23 +455,20 @@ class PagerPageHolder(
         )
     }
 
-    /** 整页状态显示可选分镜框；进入某一格后隐藏，避免挡住画面。 */
+    /** 只在整页入场显示可选分镜框；进入格或走到出场整页都隐藏。 */
     private fun showPanelSelectionIfNeeded() {
         if (!viewer.config.panelReading || !viewer.supportsPanelReading) {
             hidePanelSelection()
             return
         }
         val result = panelPage
-        if (result == null || !result.isUsable) {
-            hidePanelSelection()
-            return
-        }
-        if (panelSlot in 1..result.panels.size) {
+        if (result == null || !result.isUsable || panelSlot != 0) {
             hidePanelSelection()
             return
         }
         showPanelSelection(result.panels) { index ->
             if (index in result.panels.indices) {
+                markPanelSelectionConsumed()
                 panelSlot = index + 1
                 applyPanelSlot()
             }
@@ -480,6 +495,7 @@ class PagerPageHolder(
         // Komiho (2026-10-13): 离屏即取消待执行的补算——补算只为「停下来的那一页」服务。
         removeCallbacks(pendingReEnhance)
         removeCallbacks(pendingPanelRetry)
+        removeCallbacks(clearPanelSelectionConsumed)
     }
 
     private fun initProgressIndicator() {

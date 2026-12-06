@@ -137,13 +137,19 @@ internal class PanelSelectionOverlayView(context: Context) : View(context) {
         return false
     }
 
+    /** 供 Pager 的顶层 tap 处理器判断“这一下是否已经被分镜框接管”。 */
+    fun containsPanel(x: Float, y: Float): Boolean {
+        return visibility == VISIBLE && panelAt(x, y) >= 0
+    }
+
     override fun performClick(): Boolean {
         super.performClick()
         return true
     }
 
     private fun panelAt(x: Float, y: Float): Int {
-        for (index in panels.indices.reversed()) {
+        // 重叠框必须命中阅读顺序靠前的那一个；反序命中会跳过 2 直接选 3。
+        for (index in panels.indices) {
             val rect = panelRect(panels[index]) ?: continue
             if (rect.contains(x, y)) return index
         }
