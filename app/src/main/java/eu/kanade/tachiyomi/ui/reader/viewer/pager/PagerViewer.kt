@@ -891,6 +891,7 @@ abstract class PagerViewer(val activity: ReaderActivity) : Viewer {
         // 观感是一闪就过去；更要紧的是页面来不及解码 / 增强，状态会落到 skip 或 CPU 回退。
         if (isBusyWithFlip()) return
         val holder = (currentPage as? ReaderPage)?.let(::getPageHolder)
+        val panelActive = config.panelReading && supportsPanelReading
         // Komiho: 分镜优先。R2L 下右侧点击是“上一格”，所以 forward 要按阅读方向解释。
         // 必须先于“是否最后一页”判断：最后一页仍然可能还有分镜/整页出场。
         if (holder != null && holder.stepPanel(forward = this !is R2LPagerViewer)) {
@@ -899,7 +900,8 @@ abstract class PagerViewer(val activity: ReaderActivity) : Viewer {
         // 检测还没完成时吞掉这一次点击，否则用户刚翻到页就立刻又翻走了。
         if (holder != null && holder.isPanelDetectionPending()) return
         if (pager.currentItem != adapter.count - 1) {
-            if (holder != null && config.navigateToPan && holder.canPanRight()) {
+            // 分镜模式不再走“先平移再翻页”，否则检测失败时画面会上下左右乱跑。
+            if (!panelActive && holder != null && config.navigateToPan && holder.canPanRight()) {
                 holder.panRight()
             } else {
                 // Komiho: 真正要换页了 → 喂给连点判定（见 EnhanceBurst）。
@@ -922,6 +924,7 @@ abstract class PagerViewer(val activity: ReaderActivity) : Viewer {
         // Komiho: 同上 —— 上一页还没翻完就忽略这次点击。
         if (isBusyWithFlip()) return
         val holder = (currentPage as? ReaderPage)?.let(::getPageHolder)
+        val panelActive = config.panelReading && supportsPanelReading
         // Komiho: R2L 下左侧点击是“下一格”。同样要先于第一页边界判断。
         if (holder != null && holder.stepPanel(forward = this is R2LPagerViewer)) {
             return
@@ -929,7 +932,7 @@ abstract class PagerViewer(val activity: ReaderActivity) : Viewer {
         // 同 moveRight：检测在飞时不要把这一下当成翻页。
         if (holder != null && holder.isPanelDetectionPending()) return
         if (pager.currentItem != 0) {
-            if (holder != null && config.navigateToPan && holder.canPanLeft()) {
+            if (!panelActive && holder != null && config.navigateToPan && holder.canPanLeft()) {
                 holder.panLeft()
             } else {
                 // Komiho: 同上 —— 真正要换页了。

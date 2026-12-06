@@ -266,6 +266,7 @@ class PagerPageHolder(
         pageSelectedOnce = true
         panelSlot = 0
         panelPage = null
+        hidePanelSelection()
         pendingPanelFocus = false
         panelRetryCount = 0
         if (viewer.config.panelReading && viewer.supportsPanelReading) {
@@ -323,6 +324,7 @@ class PagerPageHolder(
         panelJob?.cancel()
         panelJob = null
         panelPage = null
+        hidePanelSelection()
         val wasFocused = panelSlot != 0 || pendingPanelFocus
         panelSlot = 0
         pendingPanelFocus = false
@@ -349,7 +351,11 @@ class PagerPageHolder(
         )
         viewer.panelRepository.cached(key)?.let {
             panelPage = it
-            if (panelSlot > 0) applyPanelSlot()
+            if (panelSlot > 0) {
+                applyPanelSlot()
+            } else {
+                showPanelSelectionIfNeeded()
+            }
             return
         }
 
@@ -397,7 +403,11 @@ class PagerPageHolder(
                 if (viewer.isCurrentItem(item) && viewer.config.panelReading) {
                     panelPage = result
                     if (!result.isUsable) panelSlot = 0
-                    if (panelSlot > 0) applyPanelSlot()
+                    if (panelSlot > 0) {
+                        applyPanelSlot()
+                    } else {
+                        showPanelSelectionIfNeeded()
+                    }
                     eu.kanade.tachiyomi.diagnostic.DiagLog.d(
                         "KomihoPanel",
                         "page=${page.index} ready=${result.isUsable} " +
@@ -413,9 +423,11 @@ class PagerPageHolder(
         if (panelSlot == 0 || panelSlot > result.panels.size) {
             pendingPanelFocus = false
             showFullPage()
+            showPanelSelectionIfNeeded()
             return
         }
 
+        hidePanelSelection()
         val panel = result.panels[panelSlot - 1]
         pendingPanelFocus = !focusOnNormalizedRect(
             left = panel.left,
@@ -423,6 +435,29 @@ class PagerPageHolder(
             right = panel.right,
             bottom = panel.bottom,
         )
+    }
+
+    /** 整页状态显示可选分镜框；进入某一格后隐藏，避免挡住画面。 */
+    private fun showPanelSelectionIfNeeded() {
+        if (!viewer.config.panelReading || !viewer.supportsPanelReading) {
+            hidePanelSelection()
+            return
+        }
+        val result = panelPage
+        if (result == null || !result.isUsable) {
+            hidePanelSelection()
+            return
+        }
+        if (panelSlot in 1..result.panels.size) {
+            hidePanelSelection()
+            return
+        }
+        showPanelSelection(result.panels) { index ->
+            if (index in result.panels.indices) {
+                panelSlot = index + 1
+                applyPanelSlot()
+            }
+        }
     }
 
     /**

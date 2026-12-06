@@ -47,6 +47,7 @@ import eu.kanade.tachiyomi.data.coil.enhanced
 import eu.kanade.tachiyomi.data.coil.originalSizeDisplay
 import eu.kanade.tachiyomi.data.coil.pageIndex
 import eu.kanade.domain.ui.UiPreferences
+import eu.kanade.tachiyomi.ui.reader.panel.Panel
 import eu.kanade.tachiyomi.ui.reader.viewer.webtoon.WebtoonSubsamplingImageView
 import eu.kanade.tachiyomi.ui.reader.setting.ReaderPreferences
 import eu.kanade.tachiyomi.util.EnhanceTimings
@@ -83,6 +84,7 @@ open class ReaderPageImageView @JvmOverloads constructor(
     // enhancement applies everywhere.
 
     private var pageView: View? = null
+    private val panelSelectionOverlay = PanelSelectionOverlayView(context)
 
     private var config: Config? = null
 
@@ -138,12 +140,33 @@ open class ReaderPageImageView @JvmOverloads constructor(
      * 关闭时不要压低用户当前的手动缩放，避免画面突然被强制拉回。
      */
     fun setPanelReadingEnabled(enabled: Boolean) {
+        val previous = config
         config = config?.copy(panelReading = enabled)
+        if (!enabled) hidePanelSelection()
         val view = pageView as? SubsamplingScaleImageView ?: return
+
+        // 分镜模式使用独立的整页基准，不能继承用户当前缩放模式的 minScale；
+        // 否则“适应宽度/高度/智能填充”会把分镜目标夹住，表现为点击不缩放。
+        view.setMinimumScaleType(
+            if (enabled) SCALE_TYPE_CENTER_INSIDE else previous?.minimumScaleType ?: SCALE_TYPE_CENTER_INSIDE,
+        )
+        view.setPanEnabled(!enabled)
+        view.setZoomEnabled(!enabled)
         if (!view.isReady || view.minScale <= 0f) return
         val target = view.minScale * if (enabled) PANEL_MAX_ZOOM_SCALE else MAX_ZOOM_SCALE
         // 不强行压低当前 scale；只把后续可缩放上限恢复成普通 5×。
         view.maxScale = target
+    }
+
+    /** Komiho: 整页分镜选择层。页面保持静止，只显示框和编号。 */
+    fun showPanelSelection(panels: List<Panel>, onSelected: (Int) -> Unit) {
+        panelSelectionOverlay.onPanelSelected = onSelected
+        panelSelectionOverlay.show(panels)
+        panelSelectionOverlay.bringToFront()
+    }
+
+    fun hidePanelSelection() {
+        panelSelectionOverlay.hide()
     }
 
     /**
@@ -578,6 +601,10 @@ open class ReaderPageImageView @JvmOverloads constructor(
             setOnClickListener { this@ReaderPageImageView.onViewClicked() }
         }
         addView(pageView, MATCH_PARENT, MATCH_PARENT)
+        if (panelSelectionOverlay.parent == null) {
+            addView(panelSelectionOverlay, MATCH_PARENT, MATCH_PARENT)
+        }
+        panelSelectionOverlay.bringToFront()
     }
 
     private fun SubsamplingScaleImageView.setupZoom(config: Config?) {
@@ -606,7 +633,11 @@ open class ReaderPageImageView @JvmOverloads constructor(
         config: Config,
     ) = (pageView as? SubsamplingScaleImageView)?.apply {
         setDoubleTapZoomDuration(config.zoomDuration.getSystemScaledDuration())
-        setMinimumScaleType(config.minimumScaleType)
+        setMinimumScaleType(
+            if (config.panelReading) SCALE_TYPE_CENTER_INSIDE else config.minimumScaleType,
+        )
+        setPanEnabled(!config.panelReading)
+        setZoomEnabled(!config.panelReading)
         setMinimumDpi(1) // Just so that very small image will be fit for initial load
         setCropBorders(config.cropBorders)
         setOnImageEventListener(
