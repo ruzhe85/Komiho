@@ -85,6 +85,7 @@ open class ReaderPageImageView @JvmOverloads constructor(
 
     private var pageView: View? = null
     private val panelSelectionOverlay = PanelSelectionOverlayView(context)
+    private val panelCardOverlay = PanelCardOverlayView(context)
 
     private var config: Config? = null
 
@@ -142,7 +143,10 @@ open class ReaderPageImageView @JvmOverloads constructor(
     fun setPanelReadingEnabled(enabled: Boolean) {
         val previous = config
         config = config?.copy(panelReading = enabled)
-        if (!enabled) hidePanelSelection()
+        if (!enabled) {
+            hidePanelSelection()
+            hidePanelCard()
+        }
         val view = pageView as? SubsamplingScaleImageView ?: return
 
         // 分镜模式使用独立的整页基准，不能继承用户当前缩放模式的 minScale；
@@ -166,6 +170,16 @@ open class ReaderPageImageView @JvmOverloads constructor(
 
     fun hidePanelSelection() {
         panelSelectionOverlay.hide()
+    }
+
+    /** Komiho: B 方案分镜卡片浮层。底图保持静止，卡片内展示当前面板。 */
+    fun showPanelCard(bitmap: Bitmap?, panel: Panel, index: Int, total: Int) {
+        panelCardOverlay.show(bitmap, panel, index, total)
+        panelCardOverlay.bringToFront()
+    }
+
+    fun hidePanelCard() {
+        panelCardOverlay.hide()
     }
 
     /**
@@ -603,7 +617,11 @@ open class ReaderPageImageView @JvmOverloads constructor(
         if (panelSelectionOverlay.parent == null) {
             addView(panelSelectionOverlay, MATCH_PARENT, MATCH_PARENT)
         }
+        if (panelCardOverlay.parent == null) {
+            addView(panelCardOverlay, MATCH_PARENT, MATCH_PARENT)
+        }
         panelSelectionOverlay.bringToFront()
+        panelCardOverlay.bringToFront()
     }
 
     private fun SubsamplingScaleImageView.setupZoom(config: Config?) {
