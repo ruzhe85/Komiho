@@ -334,15 +334,39 @@ internal class TflitePanelDetector private constructor(
         val kept = ArrayList<Box>(boxes.size)
         for (box in boxes.sortedByDescending { it.score }) {
             // kept 里全是分数不低于当前框的框。只判断当前框是否已被更高分框吸收，
-            // 不能反过来删除 kept：否则低分的大背景框会把高分真实分镜删掉。
+            // 不能反过来删除 kept；但也不能让整页大框把内部真实分镜当作冗余删光。
             val redundant = kept.any { other ->
-                intersectionOverUnion(box, other) > NMS_IOU ||
-                    containedFraction(box, other) > CONTAINMENT_THRESHOLD
+                val boxInOther = containedFraction(box, other) > CONTAINMENT_THRESHOLD
+                val otherInBox = containedFraction(other, box) > CONTAINMENT_THRESHOLD
+                (
+                    !boxInOther && !otherInBox &&
+                        (
+                            intersectionOverUnion(box, other) > NMS_IOU ||
+                                overlapFraction(box, other) > OVERLAP_FRACTION
+                            )
+                    ) ||
+                    (boxInOther && other.area <= box.area * CONTAINER_AREA_RATIO)
             }
             if (redundant) continue
             kept += box
         }
-        return kept
+
+        // 再踢掉“整页大框”：它包含多个小分镜，是页面背景而不是一个真实面板。
+        // 若它分数最高，前面的循环会保留所有小框，但大框本身仍在 kept 里。
+        return kept.filterNot { candidate ->
+            val children = kept.count { other ->
+                other !== candidate &&
+                    candidate.area > other.area * CONTAINER_AREA_RATIO &&
+                    containedFraction(other, candidate) > CONTAINMENT_THRESHOLD
+            }
+            candidate.area >= BACKGROUND_BOX_AREA && children >= 2
+        }
+    }
+
+    private fun overlapFraction(a: Box, b: Box): Float {
+        val minArea = minOf(a.area, b.area)
+        if (minArea <= 0f) return 0f
+        return a.intersectionArea(b) / minArea
     }
 
     private fun containedFraction(inner: Box, outer: Box): Float {
@@ -433,8 +457,11 @@ internal class TflitePanelDetector private constructor(
         private const val MODEL = "manga_panel_detector_int8.tflite"
         private const val LETTERBOX_PAD = 114
         private const val CONFIDENCE_THRESHOLD = 0.25f
-        private const val NMS_IOU = 0.45f
+        private const val NMS_IOU = 0.35f
+        private const val OVERLAP_FRACTION = 0.40f
         private const val CONTAINMENT_THRESHOLD = 0.6f
+        private const val CONTAINER_AREA_RATIO = 1.6f
+        private const val BACKGROUND_BOX_AREA = 0.75f
         private const val MIN_PANEL_AREA = 0.008f
         private const val CLASS_PANEL = 0
         private const val CLASS_TEXT = 1

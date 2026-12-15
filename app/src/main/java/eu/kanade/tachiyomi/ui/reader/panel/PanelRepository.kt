@@ -283,7 +283,7 @@ class PanelRepository(private val context: Context) {
         private const val MAX_IN_FLIGHT = 3
         private const val MAX_DETECTOR_LOAD_ATTEMPTS = 2
         private const val PREVIEW_MAX_EDGE = 1280
-        private const val NEGATIVE_CACHE_MS = 15_000L
+        private const val NEGATIVE_CACHE_MS = 3_000L
         private const val MODEL_VERSION = 1
     }
 }

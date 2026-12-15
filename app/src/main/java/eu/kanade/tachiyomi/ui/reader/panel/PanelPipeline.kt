@@ -40,11 +40,20 @@ object PanelPipeline {
             planSinglePage(filled, bubbles, pageWidth, pageHeight, rightToLeft)
         }
 
-        if (planned.size < 2) {
+        // 规划器可能把两个小格合成一格，导致整页退整页；单页场景宁可保留原始
+        // 两个框，也不要让本来有分镜的页完全不可用。
+        val effective = if (planned.size >= 2) {
+            planned
+        } else if (!spread && filled.size >= 2) {
+            PanelOrdering.order(filled, rightToLeft)
+        } else {
+            emptyList()
+        }
+        if (effective.size < 2) {
             return listOf(Panel.FULL_PAGE) to false
         }
 
-        val padded = planned.map { panel ->
+        val padded = effective.map { panel ->
             if (panel == Panel.FULL_PAGE) panel else panel.expand(PANEL_MARGIN)
         }.filter { it.isValid() }
 

@@ -77,6 +77,23 @@ class PanelReadingTest {
     }
 
     @Test
+    fun `pipeline keeps two tiny panels instead of falling back to full page`() {
+        val left = Panel(0.10f, 0.10f, 0.18f, 0.20f)
+        val right = Panel(0.20f, 0.10f, 0.28f, 0.20f)
+
+        val (panels, reliable) = PanelPipeline.zoomRegions(
+            panels = listOf(left, right),
+            bubbles = emptyList(),
+            pageWidth = 1200,
+            pageHeight = 1800,
+            rightToLeft = false,
+        )
+
+        assertTrue(reliable)
+        assertEquals(2, panels.size)
+    }
+
+    @Test
     fun `planner leaves two normal side by side panels separate`() {
         val left = Panel(0.04f, 0.05f, 0.48f, 0.95f)
         val right = Panel(0.52f, 0.05f, 0.96f, 0.95f)

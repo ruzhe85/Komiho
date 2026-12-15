@@ -52,6 +52,8 @@ object PanelOrdering {
 
         val maxEnd = panels.maxOf { end(it) }
         val candidates = panels.map { end(it) }.distinct().sorted()
+        var best: Pair<List<Panel>, List<Panel>>? = null
+        var bestSeparation = Float.NEGATIVE_INFINITY
 
         for (line in candidates) {
             if (line >= maxEnd) continue
@@ -83,18 +85,24 @@ object PanelOrdering {
             }
 
             if (valid && first.isNotEmpty() && second.isNotEmpty()) {
-                return first to second
+                // 优先选最宽的空白沟，而不是“第一条刚好能切”的线；后者在错落格上
+                // 常常把同一组画面切碎，导致阅读顺序来回跳。
+                val separation = second.minOf(start) - first.maxOf(end)
+                if (separation > bestSeparation) {
+                    bestSeparation = separation
+                    best = first to second
+                }
             }
         }
 
-        return null
+        return best
     }
 
     private fun fallbackRows(panels: List<Panel>, rightToLeft: Boolean): List<Panel> {
         val rows = ArrayList<MutableList<Panel>>()
         panels.sortedBy { it.top }.forEach { panel ->
             val last = rows.lastOrNull()
-            if (last != null && panel.top - last.first().top <= ROW_BAND) {
+            if (last != null && sameRow(last, panel)) {
                 last.add(panel)
             } else {
                 rows.add(mutableListOf(panel))
@@ -108,5 +116,18 @@ object PanelOrdering {
         }
 
         return rows.flatMap { row -> row.sortedWith(rowComparator) }
+    }
+
+    private fun sameRow(row: List<Panel>, panel: Panel): Boolean {
+        val rowTop = row.minOf { it.top }
+        val rowBottom = row.maxOf { it.bottom }
+        val rowHeight = (rowBottom - rowTop).coerceAtLeast(0.0001f)
+        val overlap = (minOf(rowBottom, panel.bottom) - maxOf(rowTop, panel.top))
+            .coerceAtLeast(0f)
+        if (overlap / minOf(rowHeight, panel.height).coerceAtLeast(0.0001f) >= 0.4f) {
+            return true
+        }
+        val rowCenter = (rowTop + rowBottom) / 2f
+        return kotlin.math.abs(panel.centerY - rowCenter) <= ROW_BAND
     }
 }

@@ -8,7 +8,7 @@ package eu.kanade.tachiyomi.ui.reader.panel
  */
 object PanelReliability {
 
-    private const val MAX_OVERLAP_RATIO = 0.04f
+    private const val MAX_OVERLAP_RATIO = 0.10f
     private const val DOMINATING_PANEL_AREA = 0.92f
 
     fun isReliable(panels: List<Panel>): Boolean {
