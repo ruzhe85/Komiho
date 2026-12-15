@@ -12,29 +12,19 @@ import android.view.View
 import eu.kanade.tachiyomi.ui.reader.panel.Panel
 
 /**
- * Komiho: B 方案的分镜卡片浮层。
+ * Komiho: B2 全屏分镜舞台。
  *
- * 底图整页保持静止并压暗，当前分镜只在这张卡片内按比例展示；
- * 大格和小格都在同一个舞台里，不再移动整页视口。
+ * 底图整页隐藏，当前分镜按“宽度铺满屏幕”显示；竖长格在规划阶段已经拆段，
+ * 这里只负责把当前段尽可能放大到屏幕宽度。
  */
 internal class PanelCardOverlayView(context: Context) : View(context) {
 
     private val density = resources.displayMetrics.density
-    private val cardRadius = 14f * density
-    private val cardPadding = 10f * density
+    private val labelHeight = 30f * density
 
-    private val dimPaint = Paint().apply {
-        color = Color.argb(178, 0, 0, 0)
+    private val backgroundPaint = Paint().apply {
+        color = Color.BLACK
         style = Paint.Style.FILL
-    }
-    private val cardPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.rgb(18, 18, 18)
-        style = Paint.Style.FILL
-    }
-    private val cardStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.argb(150, 255, 255, 255)
-        style = Paint.Style.STROKE
-        strokeWidth = 1f * density
     }
     private val bitmapPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     private val labelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -44,9 +34,9 @@ internal class PanelCardOverlayView(context: Context) : View(context) {
         typeface = Typeface.DEFAULT_BOLD
     }
     private val hintPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.argb(190, 255, 255, 255)
+        color = Color.argb(210, 255, 255, 255)
         textAlign = Paint.Align.CENTER
-        textSize = 11f * density
+        textSize = 13f * density
     }
 
     private var bitmap: Bitmap? = null
@@ -83,31 +73,27 @@ internal class PanelCardOverlayView(context: Context) : View(context) {
         super.onDraw(canvas)
         if (width <= 0 || height <= 0) return
 
-        canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), dimPaint)
+        canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), backgroundPaint)
 
-        val card = cardRect()
-        canvas.drawRoundRect(card, cardRadius, cardRadius, cardPaint)
-
+        val stage = stageRect()
         val image = bitmap
         val rect = panel
         if (image != null && rect != null) {
-            drawPanel(canvas, image, rect, card)
+            drawPanel(canvas, image, rect, stage)
         } else {
             val text = if (pageCount > 0) "加载分镜 $pageIndex / $pageCount" else "加载分镜…"
-            val baseline = card.centerY() - (hintPaint.descent() + hintPaint.ascent()) / 2f
-            canvas.drawText(text, card.centerX(), baseline, hintPaint)
+            val baseline = stage.centerY() - (hintPaint.descent() + hintPaint.ascent()) / 2f
+            canvas.drawText(text, stage.centerX(), baseline, hintPaint)
         }
-
-        canvas.drawRoundRect(card, cardRadius, cardRadius, cardStrokePaint)
 
         if (pageCount > 0) {
             val label = "$pageIndex / $pageCount"
-            val baseline = height - 24f * density
+            val baseline = height - 12f * density
             canvas.drawText(label, width / 2f, baseline, labelPaint)
         }
     }
 
-    private fun drawPanel(canvas: Canvas, image: Bitmap, panel: Panel, card: RectF) {
+    private fun drawPanel(canvas: Canvas, image: Bitmap, panel: Panel, stage: RectF) {
         val src = Rect(
             (panel.left.coerceIn(0f, 1f) * image.width).toInt(),
             (panel.top.coerceIn(0f, 1f) * image.height).toInt(),
@@ -116,30 +102,31 @@ internal class PanelCardOverlayView(context: Context) : View(context) {
         )
         if (src.width() <= 0 || src.height() <= 0) return
 
-        val inner = RectF(
-            card.left + cardPadding,
-            card.top + cardPadding,
-            card.right - cardPadding,
-            card.bottom - cardPadding,
-        )
-        if (inner.width() <= 0f || inner.height() <= 0f) return
-
-        val scale = minOf(inner.width() / src.width(), inner.height() / src.height())
+        // 优先铺满屏幕宽度；极端例外（拆到上限仍然过高）才回退完整 contain，避免裁掉内容。
+        val widthScale = stage.width() / src.width()
+        val heightScale = stage.height() / src.height()
+        val scale = if (src.height() * widthScale > stage.height()) {
+            minOf(widthScale, heightScale)
+        } else {
+            widthScale
+        }
         val destWidth = src.width() * scale
         val destHeight = src.height() * scale
+        val top = if (destHeight >= stage.height()) {
+            stage.top
+        } else {
+            stage.centerY() - destHeight / 2f
+        }
         val dest = RectF(
-            inner.centerX() - destWidth / 2f,
-            inner.centerY() - destHeight / 2f,
-            inner.centerX() + destWidth / 2f,
-            inner.centerY() + destHeight / 2f,
+            stage.centerX() - destWidth / 2f,
+            top,
+            stage.centerX() + destWidth / 2f,
+            top + destHeight,
         )
         canvas.drawBitmap(image, src, dest, bitmapPaint)
     }
 
-    private fun cardRect(): RectF {
-        val marginX = width * 0.055f
-        val top = height * 0.055f
-        val bottom = height * 0.91f
-        return RectF(marginX, top, width - marginX, bottom)
+    private fun stageRect(): RectF {
+        return RectF(0f, 0f, width.toFloat(), (height - labelHeight).coerceAtLeast(1f))
     }
 }

@@ -24,6 +24,9 @@ object PanelPlanner {
         val maxMergedHeightFraction: Float = 0.45f,
         val cutCentralMin: Float = 0.30f,
         val cutCentralMax: Float = 0.70f,
+        /** 卡片按宽度铺满时，超过这个高宽比就拆成上下两段，避免整格缩小或裁掉下半。 */
+        val maxPanelHeightWidth: Float = 1.75f,
+        val maxSplitDepth: Int = 2,
     ) {
         companion object {
             val MANGA = Config(
@@ -44,10 +47,6 @@ object PanelPlanner {
         VERTICAL,
     }
 
-    /** 极窄且高的单格（少见的长条分镜）才拆成多屏，避免普通竖格被误切。 */
-    private const val NARROW_PANEL_WIDTH = 0.32f
-    private const val NARROW_PANEL_HEIGHT = 0.75f
-
     fun plan(
         ordered: List<Panel>,
         bubbles: List<Panel>,
@@ -61,8 +60,14 @@ object PanelPlanner {
 
         val result = ArrayList<Panel>(merged.size)
         for (region in merged) {
-            if (!region.merged && shouldDivide(region.panel, pageAspect, config)) {
-                result += splitTopBottom(region.panel, bubbles, config)
+            if (!region.merged) {
+                result += splitForCard(
+                    panel = region.panel,
+                    bubbles = bubbles,
+                    pageAspect = pageAspect,
+                    config = config,
+                    depth = 0,
+                )
             } else {
                 result += region.panel
             }
@@ -136,19 +141,34 @@ object PanelPlanner {
         }
     }
 
-    private fun shouldDivide(panel: Panel, pageAspect: Float, config: Config): Boolean {
-        // 跨页图不在这里拆：半页归属已经由 PanelPipeline 处理，单个半页内的
-        // 普通竖格不应该被切成上下两块。单页只处理极窄且高的长条格。
-        if (pageAspect >= 1.15f) return false
-        return panel.width <= NARROW_PANEL_WIDTH &&
-            panel.height >= NARROW_PANEL_HEIGHT &&
-            !isSquare(panel, pageAspect, config)
+    /**
+     * B2：卡片按宽度铺满。若面板实际高宽比超过屏幕可容纳范围，就沿气泡间隙
+     * 递归拆成上下段，宁可多一次点击，也不要把整格缩回小屏。
+     */
+    private fun shouldSplitForCard(panel: Panel, pageAspect: Float, config: Config): Boolean {
+        if (panel.width <= 0.0001f || panel.height <= 0.0001f) return false
+        if (pageAspect <= 0f) return false
+        val heightWidth = (panel.height / panel.width) / pageAspect
+        return heightWidth > config.maxPanelHeightWidth
     }
 
-    private fun isSquare(panel: Panel, pageAspect: Float, config: Config): Boolean {
-        if (panel.height <= 0f) return false
-        val realAspect = (panel.width / panel.height) * pageAspect
-        return realAspect in config.squareAspectLow..config.squareAspectHigh
+    private fun splitForCard(
+        panel: Panel,
+        bubbles: List<Panel>,
+        pageAspect: Float,
+        config: Config,
+        depth: Int,
+    ): List<Panel> {
+        if (depth >= config.maxSplitDepth) return listOf(panel)
+        if (!shouldSplitForCard(panel, pageAspect, config)) return listOf(panel)
+
+        val pieces = splitTopBottom(panel, bubbles, config)
+        if (pieces.size < 2) return listOf(panel)
+        // 切点退化到边缘时不再递归，避免无限拆出极薄条。
+        if (pieces.any { it.height >= panel.height * 0.95f }) return listOf(panel)
+        return pieces.flatMap { piece ->
+            splitForCard(piece, bubbles, pageAspect, config, depth + 1)
+        }
     }
 
     private fun splitTopBottom(

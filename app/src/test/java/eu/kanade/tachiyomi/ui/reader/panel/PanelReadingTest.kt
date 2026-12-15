@@ -95,8 +95,8 @@ class PanelReadingTest {
 
     @Test
     fun `planner leaves two normal side by side panels separate`() {
-        val left = Panel(0.04f, 0.05f, 0.48f, 0.95f)
-        val right = Panel(0.52f, 0.05f, 0.96f, 0.95f)
+        val left = Panel(0.04f, 0.25f, 0.48f, 0.70f)
+        val right = Panel(0.52f, 0.25f, 0.96f, 0.70f)
 
         val planned = PanelPlanner.plan(
             ordered = listOf(left, right),
@@ -106,6 +106,22 @@ class PanelReadingTest {
         )
 
         assertEquals(2, planned.size)
+    }
+
+    @Test
+    fun `planner splits a tall panel for width fill card`() {
+        val tall = Panel(0.20f, 0.02f, 0.70f, 0.98f)
+
+        val planned = PanelPlanner.plan(
+            ordered = listOf(tall),
+            bubbles = emptyList(),
+            pageWidth = 1200,
+            pageHeight = 1800,
+        )
+
+        assertTrue(planned.size >= 2)
+        assertTrue(planned.first().top <= 0.02f + 0.0001f)
+        assertTrue(planned.last().bottom >= 0.98f - 0.0001f)
     }
 
     @Test
