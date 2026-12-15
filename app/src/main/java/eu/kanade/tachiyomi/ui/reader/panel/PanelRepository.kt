@@ -40,6 +40,7 @@ class PanelRepository(private val context: Context) {
         val rightToLeft: Boolean,
         val spread: Boolean,
         val invertDoublePages: Boolean,
+        val orderingMode: PanelOrderingMode = PanelOrderingMode.AUTO,
         val transformKey: String,
         val modelVersion: Int = MODEL_VERSION,
     )
@@ -116,6 +117,7 @@ class PanelRepository(private val context: Context) {
                         rightToLeft = key.rightToLeft,
                         spread = key.spread,
                         invertDoublePages = key.invertDoublePages,
+                        orderingMode = key.orderingMode,
                         cropBorders = cropBorders,
                         cropBordersAggressive = cropBordersAggressive,
                     )
@@ -154,6 +156,7 @@ class PanelRepository(private val context: Context) {
         rightToLeft: Boolean,
         spread: Boolean,
         invertDoublePages: Boolean,
+        orderingMode: PanelOrderingMode,
         cropBorders: Boolean,
         cropBordersAggressive: Boolean,
     ): PanelPage = detectMutex.withLock {
@@ -169,7 +172,7 @@ class PanelRepository(private val context: Context) {
         }
 
         try {
-            activeDetector.detect(bitmap, rightToLeft, spread, invertDoublePages)
+            activeDetector.detect(bitmap, rightToLeft, spread, invertDoublePages, orderingMode)
         } finally {
             if (bitmap !== prepared.decodedBitmap) {
                 runCatching { bitmap.recycle() }

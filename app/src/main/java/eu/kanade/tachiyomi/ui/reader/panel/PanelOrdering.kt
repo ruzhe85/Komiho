@@ -4,13 +4,28 @@ package eu.kanade.tachiyomi.ui.reader.panel
  * Komiho: 漫画分镜阅读顺序。
  *
  * 采用递归 X-Y 切割：
- * 1. 优先找水平切线，把页面切成上下两组；
- * 2. 水平切不动时找垂直切线，按 RTL/LTR 决定先左还是先右；
+ * 1. 普通页优先找水平切线，把页面切成上下两组；
+ * 2. 四格/竖列页优先按垂直列切，列内再从上到下；
  * 3. 都切不动时按 top 聚行，行内再按阅读方向排序。
- *
- * 与“按中心点 Y/X 排序”相比，这套方法能处理同一行里高低错落的格子，也不会因为
- * 一个高格跨两行就把后面整页顺序打乱。切分不确定时宁可少切，也不硬猜。
  */
+/** 分镜阅读顺序策略。方向（RTL/LTR）仍由阅读器设置单独决定。 */
+enum class PanelOrderingMode {
+    /** 普通页漫逐行优先；只有明确竖列时才按列。 */
+    AUTO,
+
+    /** 强制普通页漫：先横切逐行。 */
+    ROW_FIRST,
+
+    /** 强制四格/竖列：先竖切，列内从上到下。 */
+    COLUMN_FIRST,
+
+    ;
+
+    companion object {
+        fun fromPreference(value: Int): PanelOrderingMode = entries.getOrElse(value) { AUTO }
+    }
+}
+
 object PanelOrdering {
 
     /** 面板允许越过分切线、仍归入同一侧的最大深度，相对自身宽/高。 */
@@ -19,23 +34,58 @@ object PanelOrdering {
     /** 兜底聚行的 top 容差。依赖归一化坐标。 */
     private const val ROW_BAND = 0.12f
 
-    fun order(panels: List<Panel>, rightToLeft: Boolean): List<Panel> {
+    private data class Cut(
+        val first: List<Panel>,
+        val second: List<Panel>,
+    )
+
+    fun order(
+        panels: List<Panel>,
+        rightToLeft: Boolean,
+        mode: PanelOrderingMode = PanelOrderingMode.AUTO,
+    ): List<Panel> {
         if (panels.size <= 1) return panels
-        return cut(panels, rightToLeft)
+        return cut(panels, rightToLeft, mode)
     }
 
-    private fun cut(panels: List<Panel>, rightToLeft: Boolean): List<Panel> {
+    private fun cut(
+        panels: List<Panel>,
+        rightToLeft: Boolean,
+        mode: PanelOrderingMode,
+    ): List<Panel> {
         if (panels.size <= 1) return panels
 
-        findCut(panels, vertical = false)?.let { (top, bottom) ->
-            return cut(top, rightToLeft) + cut(bottom, rightToLeft)
+        val horizontal = findCut(panels, vertical = false)
+        val vertical = findCut(panels, vertical = true)
+
+        // 四格漫画常见两列、每列多格：先横切会把左右同高度的格交错读成 1/2/3/4。
+        // 自动模式两侧都达到 3 格以上时，把竖列当作主结构；用户也可显式强制某一策略。
+        val preferVertical = when (mode) {
+            PanelOrderingMode.COLUMN_FIRST -> vertical != null
+            PanelOrderingMode.ROW_FIRST -> false
+            PanelOrderingMode.AUTO -> vertical != null && (
+                horizontal == null ||
+                    (vertical.first.size >= 3 && vertical.second.size >= 3)
+                )
         }
 
-        findCut(panels, vertical = true)?.let { (left, right) ->
+        if (preferVertical && vertical != null) {
             return if (rightToLeft) {
-                cut(right, rightToLeft) + cut(left, rightToLeft)
+                cut(vertical.second, rightToLeft, mode) + cut(vertical.first, rightToLeft, mode)
             } else {
-                cut(left, rightToLeft) + cut(right, rightToLeft)
+                cut(vertical.first, rightToLeft, mode) + cut(vertical.second, rightToLeft, mode)
+            }
+        }
+
+        horizontal?.let {
+            return cut(it.first, rightToLeft, mode) + cut(it.second, rightToLeft, mode)
+        }
+
+        vertical?.let {
+            return if (rightToLeft) {
+                cut(it.second, rightToLeft, mode) + cut(it.first, rightToLeft, mode)
+            } else {
+                cut(it.first, rightToLeft, mode) + cut(it.second, rightToLeft, mode)
             }
         }
 
@@ -43,16 +93,16 @@ object PanelOrdering {
     }
 
     /**
-     * 返回 (切线前, 切线后)。水平切：上/下；垂直切：左/右。
+     * 返回切线前/后两组和空白间隔。水平切：上/下；垂直切：左/右。
      * null 表示这个轴没有一条安全切线。
      */
-    private fun findCut(panels: List<Panel>, vertical: Boolean): Pair<List<Panel>, List<Panel>>? {
+    private fun findCut(panels: List<Panel>, vertical: Boolean): Cut? {
         val start = { panel: Panel -> if (vertical) panel.left else panel.top }
         val end = { panel: Panel -> if (vertical) panel.right else panel.bottom }
 
         val maxEnd = panels.maxOf { end(it) }
         val candidates = panels.map { end(it) }.distinct().sorted()
-        var best: Pair<List<Panel>, List<Panel>>? = null
+        var best: Cut? = null
         var bestSeparation = Float.NEGATIVE_INFINITY
 
         for (line in candidates) {
@@ -90,7 +140,7 @@ object PanelOrdering {
                 val separation = second.minOf(start) - first.maxOf(end)
                 if (separation > bestSeparation) {
                     bestSeparation = separation
-                    best = first to second
+                    best = Cut(first, second)
                 }
             }
         }

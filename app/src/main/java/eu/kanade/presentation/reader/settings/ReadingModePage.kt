@@ -175,6 +175,24 @@ private fun ColumnScope.PagerViewerSettings(screenModel: ReaderSettingsScreenMod
         pref = screenModel.preferences.navigateToPan,
     )
 
+    val panelReading by screenModel.preferences.panelReading.collectAsState()
+    CheckboxItem(
+        label = stringResource(MR.strings.pref_panel_reading),
+        pref = screenModel.preferences.panelReading,
+    )
+    if (panelReading) {
+        val panelOrderingMode by screenModel.preferences.panelOrderingMode.collectAsState()
+        SettingsChipRow(MR.strings.pref_panel_ordering) {
+            ReaderPreferences.PanelOrderingModes.mapIndexed { index, title ->
+                FilterChip(
+                    selected = panelOrderingMode == index,
+                    onClick = { screenModel.preferences.panelOrderingMode.set(index) },
+                    label = { Text(stringResource(title)) },
+                )
+            }
+        }
+    }
+
     val dualPageSplitPaged by screenModel.preferences.dualPageSplitPaged.collectAsState()
     CheckboxItem(
         label = stringResource(MR.strings.pref_dual_page_split),

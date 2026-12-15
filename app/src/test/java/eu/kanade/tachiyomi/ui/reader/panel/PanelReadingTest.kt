@@ -30,6 +30,44 @@ class PanelReadingTest {
     }
 
     @Test
+    fun `orders four panel columns top to bottom`() {
+        val left = (0 until 4).map { row ->
+            Panel(0.05f, 0.03f + row * 0.24f, 0.45f, 0.21f + row * 0.24f)
+        }
+        val right = (0 until 4).map { row ->
+            Panel(0.55f, 0.03f + row * 0.24f, 0.95f, 0.21f + row * 0.24f)
+        }
+
+        val ordered = PanelOrdering.order(left + right, rightToLeft = true)
+
+        assertEquals(right + left, ordered)
+    }
+
+    @Test
+    fun `explicit ordering modes switch between rows and four panel columns`() {
+        val left = (0 until 4).map { row ->
+            Panel(0.05f, 0.03f + row * 0.24f, 0.45f, 0.21f + row * 0.24f)
+        }
+        val right = (0 until 4).map { row ->
+            Panel(0.55f, 0.03f + row * 0.24f, 0.95f, 0.21f + row * 0.24f)
+        }
+
+        val rowFirst = PanelOrdering.order(
+            left + right,
+            rightToLeft = true,
+            mode = PanelOrderingMode.ROW_FIRST,
+        )
+        val columnFirst = PanelOrdering.order(
+            left + right,
+            rightToLeft = true,
+            mode = PanelOrderingMode.COLUMN_FIRST,
+        )
+
+        assertEquals((0 until 4).flatMap { listOf(right[it], left[it]) }, rowFirst)
+        assertEquals(right + left, columnFirst)
+    }
+
+    @Test
     fun `rejects a dominating page box plus noise`() {
         val pageBox = Panel(0.01f, 0.01f, 0.99f, 0.99f)
         val noise = Panel(0.1f, 0.1f, 0.2f, 0.2f)

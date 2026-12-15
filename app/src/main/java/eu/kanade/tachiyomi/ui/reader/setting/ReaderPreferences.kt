@@ -194,6 +194,12 @@ class ReaderPreferences(
         false,
     )
 
+    /** Komiho: 分镜排列策略（0 = 自动 / 1 = 普通页漫逐行 / 2 = 四格竖列）。 */
+    val panelOrderingMode: Preference<Int> = preferenceStore.getInt(
+        "pref_panel_ordering_mode",
+        0,
+    )
+
     /**
      * Komiho: 「自动放大跨页扫描」。
      *
@@ -851,6 +857,12 @@ class ReaderPreferences(
             MR.strings.edge_nav,
             MR.strings.right_and_left_nav,
             MR.strings.disabled_nav,
+        )
+
+        val PanelOrderingModes = listOf(
+            MR.strings.panel_ordering_auto,
+            MR.strings.panel_ordering_row,
+            MR.strings.panel_ordering_column,
         )
 
         val ImageScaleType = listOf(

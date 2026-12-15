@@ -680,6 +680,10 @@
     <string name="pref_navigate_pan">图片放大时先平移再翻页</string>
     <string name="pref_panel_reading">分镜阅读（测试）</string>
     <string name="pref_panel_reading_summary">点击后逐格阅读页面上的分镜；检测不可靠时自动退回整页。</string>
+    <string name="pref_panel_ordering">分镜排列方式</string>
+    <string name="panel_ordering_auto">自动</string>
+    <string name="panel_ordering_row">普通页漫（逐行）</string>
+    <string name="panel_ordering_column">四格 / 竖列</string>
     <string name="pref_update_only_started">跳过尚未开始阅读的作品</string>
     <string name="skipped_reason_completed">已跳过，因为作品已完结</string>
     <string name="skipped_reason_not_caught_up">已跳过，因为有未读章节</string>

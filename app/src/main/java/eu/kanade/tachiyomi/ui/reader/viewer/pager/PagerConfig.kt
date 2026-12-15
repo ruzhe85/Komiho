@@ -3,6 +3,7 @@
 import android.graphics.Color
 import android.os.Build
 import androidx.annotation.ColorInt
+import eu.kanade.tachiyomi.ui.reader.panel.PanelOrderingMode
 import eu.kanade.tachiyomi.ui.reader.setting.ReaderPreferences
 import eu.kanade.tachiyomi.ui.reader.viewer.ReaderPageImageView
 import eu.kanade.tachiyomi.ui.reader.viewer.ViewerConfig
@@ -74,6 +75,12 @@ class PagerConfig(
         private set
 
     var panelReadingChangedListener: ((Boolean) -> Unit)? = null
+
+    /** Komiho: 分镜阅读顺序策略。变化只清分镜结果缓存，不重解码页面。 */
+    var panelOrderingMode = PanelOrderingMode.fromPreference(readerPreferences.panelOrderingMode.get())
+        private set
+
+    var panelOrderingChangedListener: (() -> Unit)? = null
 
     var landscapeZoom = false
         private set
@@ -242,6 +249,12 @@ class PagerConfig(
                 { panelReadingChangedListener?.invoke(it) },
             )
 
+        readerPreferences.panelOrderingMode
+            .register(
+                { panelOrderingMode = PanelOrderingMode.fromPreference(it) },
+                { panelOrderingChangedListener?.invoke() },
+            )
+
         readerPreferences.landscapeZoom
             .register({ landscapeZoom = it }, { imagePropertyChangedListener?.invoke() })
 
@@ -404,6 +417,7 @@ class PagerConfig(
         append("|crop=").append(imageCropBorders)
         append("|cropAggressive=").append(imageCropBordersAggressive)
         append("|centerMargin=").append(centerMarginType)
+        append("|panelOrder=").append(panelOrderingMode.name)
     }
 
     override fun defaultNavigation(): ViewerNavigation {

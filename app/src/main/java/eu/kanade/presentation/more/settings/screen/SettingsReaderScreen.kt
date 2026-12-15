@@ -260,6 +260,7 @@ object SettingsReaderScreen : SearchableSettings {
         val imageScaleType by imageScaleTypePref.collectAsState()
         val dualPageSplit by dualPageSplitPref.collectAsState()
         val rotateToFit by rotateToFitPref.collectAsState()
+        val panelReading by readerPreferences.panelReading.collectAsState()
         // Komiho: 翻书动画从属于「翻页动画」总开关，关掉总开关时一并置灰。
         val pageTransitions by readerPreferences.pageTransitionsPager.collectAsState()
 
@@ -350,6 +351,14 @@ object SettingsReaderScreen : SearchableSettings {
                     preference = readerPreferences.panelReading,
                     title = stringResource(MR.strings.pref_panel_reading),
                     subtitle = stringResource(MR.strings.pref_panel_reading_summary),
+                ),
+                Preference.PreferenceItem.ListPreference(
+                    preference = readerPreferences.panelOrderingMode,
+                    entries = ReaderPreferences.PanelOrderingModes
+                        .mapIndexed { index, title -> index to stringResource(title) }
+                        .toMap(),
+                    title = stringResource(MR.strings.pref_panel_ordering),
+                    enabled = panelReading,
                 ),
                 Preference.PreferenceItem.SwitchPreference(
                     preference = dualPageSplitPref,

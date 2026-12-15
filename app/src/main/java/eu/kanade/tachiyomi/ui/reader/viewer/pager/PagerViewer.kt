@@ -113,6 +113,7 @@ abstract class PagerViewer(val activity: ReaderActivity) : Viewer {
                 extraPage?.fullPage != true &&
                 extraPage?.stream != null,
             invertDoublePages = config.invertDoublePages,
+            orderingMode = config.panelOrderingMode,
             transformKey = config.panelGeometryFingerprint(),
         )
     }
@@ -324,6 +325,12 @@ abstract class PagerViewer(val activity: ReaderActivity) : Viewer {
             } else {
                 holder?.disablePanelMode()
             }
+        }
+
+        config.panelOrderingChangedListener = {
+            panelRepository.clear()
+            val page = currentPage as? ReaderPage
+            page?.let(::getPageHolder)?.ensurePanelDetection()
         }
 
         // 基线：此刻适配器就是按这些设置建的，所以紧接着的首发回调不该触发重建。

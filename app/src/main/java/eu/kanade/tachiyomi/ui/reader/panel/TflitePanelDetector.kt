@@ -83,6 +83,7 @@ internal class TflitePanelDetector private constructor(
         rightToLeft: Boolean,
         spread: Boolean,
         invertDoublePages: Boolean,
+        orderingMode: PanelOrderingMode = PanelOrderingMode.AUTO,
     ): PanelPage {
         val started = android.os.SystemClock.uptimeMillis()
         val result = runCatching { run(page) }
@@ -99,6 +100,7 @@ internal class TflitePanelDetector private constructor(
             rightToLeft = rightToLeft,
             spread = spread,
             invertDoublePages = invertDoublePages,
+            orderingMode = orderingMode,
         )
         val elapsed = android.os.SystemClock.uptimeMillis() - started
         DiagLog.d(
@@ -106,7 +108,7 @@ internal class TflitePanelDetector private constructor(
             "detect page=${page.width}x${page.height} panels=${result.panels.size} " +
                 "bubbles=${result.bubbles.size} planned=${panels.size} " +
                 "overlap=${PanelReliability.overlapScore(result.panels)} " +
-                "reliable=$reliable rtl=$rightToLeft spread=$spread ms=$elapsed",
+                "reliable=$reliable rtl=$rightToLeft spread=$spread order=$orderingMode ms=$elapsed",
         )
         return PanelPage(
             panels = panels,

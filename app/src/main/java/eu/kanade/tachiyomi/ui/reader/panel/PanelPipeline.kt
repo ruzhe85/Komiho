@@ -19,6 +19,7 @@ object PanelPipeline {
         rightToLeft: Boolean,
         spread: Boolean = false,
         invertDoublePages: Boolean = false,
+        orderingMode: PanelOrderingMode = PanelOrderingMode.AUTO,
     ): Pair<List<Panel>, Boolean> {
         if (panels.isEmpty()) {
             return listOf(Panel.FULL_PAGE) to false
@@ -35,9 +36,17 @@ object PanelPipeline {
         }
 
         val planned = if (spread) {
-            planSpread(filled, bubbles, pageWidth, pageHeight, rightToLeft, invertDoublePages)
+            planSpread(
+                panels = filled,
+                bubbles = bubbles,
+                pageWidth = pageWidth,
+                pageHeight = pageHeight,
+                rightToLeft = rightToLeft,
+                invertDoublePages = invertDoublePages,
+                orderingMode = orderingMode,
+            )
         } else {
-            planSinglePage(filled, bubbles, pageWidth, pageHeight, rightToLeft)
+            planSinglePage(filled, bubbles, pageWidth, pageHeight, rightToLeft, orderingMode)
         }
 
         // 规划器可能把两个小格合成一格，导致整页退整页；单页场景宁可保留原始
@@ -45,7 +54,7 @@ object PanelPipeline {
         val effective = if (planned.size >= 2) {
             planned
         } else if (!spread && filled.size >= 2) {
-            PanelOrdering.order(filled, rightToLeft)
+            PanelOrdering.order(filled, rightToLeft, orderingMode)
         } else {
             emptyList()
         }
@@ -69,8 +78,9 @@ object PanelPipeline {
         pageWidth: Int,
         pageHeight: Int,
         rightToLeft: Boolean,
+        orderingMode: PanelOrderingMode,
     ): List<Panel> {
-        val ordered = PanelOrdering.order(panels, rightToLeft)
+        val ordered = PanelOrdering.order(panels, rightToLeft, orderingMode)
         return PanelPlanner.plan(
             ordered = ordered,
             bubbles = bubbles,
@@ -94,6 +104,7 @@ object PanelPipeline {
         pageHeight: Int,
         rightToLeft: Boolean,
         invertDoublePages: Boolean,
+        orderingMode: PanelOrderingMode,
     ): List<Panel> {
         val crossesGutter = panels.any { it.left < 0.45f && it.right > 0.55f }
         if (crossesGutter) return emptyList()
@@ -115,7 +126,7 @@ object PanelPipeline {
 
         for ((range, half) in halves) {
             val halfBubbles = bubbles.filter { it.centerX in range }
-            val ordered = PanelOrdering.order(half, rightToLeft)
+            val ordered = PanelOrdering.order(half, rightToLeft, orderingMode)
             result += PanelPlanner.plan(
                 ordered = ordered,
                 bubbles = halfBubbles,
