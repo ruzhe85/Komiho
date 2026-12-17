@@ -1,5 +1,6 @@
 ﻿package eu.kanade.tachiyomi.ui.reader.viewer.pager
 
+import android.content.res.Configuration
 import android.graphics.Color
 import android.os.Build
 import androidx.annotation.ColorInt
@@ -149,7 +150,9 @@ class PagerConfig(
      * 「横屏开拆分后双页合不起来」。
      */
     val dualPageSplitActive: Boolean
-        get() = dualPageSplit && !doublePages
+        get() = dualPageSplit &&
+            !doublePages &&
+            viewer.activity.resources.configuration.orientation == Configuration.ORIENTATION_PORTRAIT
 
     var invertDoublePages = false
 

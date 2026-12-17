@@ -162,10 +162,37 @@ open class ReaderPageImageView @JvmOverloads constructor(
         view.maxScale = target
     }
 
-    /** Komiho: 整页分镜提示层。页面保持静止，只显示框和编号，不接管点击。 */
+    /** Komiho: 整页分镜提示层。框必须映射到图片实际显示区域，而不是整个 View。 */
     fun showPanelSelection(panels: List<Panel>) {
-        panelSelectionOverlay.show(panels)
+        panelSelectionOverlay.show(panels, displayedImageRect())
         panelSelectionOverlay.bringToFront()
+    }
+
+    fun refreshPanelSelectionBounds() {
+        panelSelectionOverlay.updateImageBounds(displayedImageRect())
+    }
+
+    private fun displayedImageRect(): RectF {
+        val view = pageView as? SubsamplingScaleImageView
+        if (view != null &&
+            view.isReady &&
+            view.sWidth > 0 &&
+            view.sHeight > 0 &&
+            view.scale > 0f
+        ) {
+            val center = view.center
+            if (center != null) {
+                val left = width / 2f - center.x * view.scale
+                val top = height / 2f - center.y * view.scale
+                return RectF(
+                    left,
+                    top,
+                    left + view.sWidth * view.scale,
+                    top + view.sHeight * view.scale,
+                )
+            }
+        }
+        return RectF(0f, 0f, width.toFloat(), height.toFloat())
     }
 
     fun hidePanelSelection() {

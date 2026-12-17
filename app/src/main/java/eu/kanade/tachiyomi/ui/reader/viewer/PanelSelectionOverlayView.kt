@@ -40,6 +40,7 @@ internal class PanelSelectionOverlayView(context: Context) : View(context) {
     }
 
     private var panels: List<Panel> = emptyList()
+    private var imageBounds = RectF()
 
     init {
         visibility = GONE
@@ -48,14 +49,24 @@ internal class PanelSelectionOverlayView(context: Context) : View(context) {
         setWillNotDraw(false)
     }
 
-    fun show(panels: List<Panel>) {
+    fun show(panels: List<Panel>, bounds: RectF) {
         this.panels = panels
+        this.imageBounds = RectF(bounds)
         visibility = VISIBLE
+        invalidate()
+    }
+
+    /** 图片实际显示区域变化（letterbox、布局变化、缩放）时刷新框的位置。 */
+    fun updateImageBounds(bounds: RectF) {
+        if (visibility != VISIBLE) return
+        if (imageBounds == bounds) return
+        imageBounds = RectF(bounds)
         invalidate()
     }
 
     fun hide() {
         panels = emptyList()
+        imageBounds = RectF()
         visibility = GONE
         invalidate()
     }
@@ -82,11 +93,13 @@ internal class PanelSelectionOverlayView(context: Context) : View(context) {
     }
 
     private fun panelRect(panel: Panel): RectF? {
-        if (width <= 0 || height <= 0) return null
-        val left = panel.left.coerceIn(0f, 1f) * width
-        val top = panel.top.coerceIn(0f, 1f) * height
-        val right = panel.right.coerceIn(0f, 1f) * width
-        val bottom = panel.bottom.coerceIn(0f, 1f) * height
+        if (imageBounds.width() <= 0f || imageBounds.height() <= 0f) return null
+        val imageWidth = imageBounds.width()
+        val imageHeight = imageBounds.height()
+        val left = imageBounds.left + panel.left.coerceIn(0f, 1f) * imageWidth
+        val top = imageBounds.top + panel.top.coerceIn(0f, 1f) * imageHeight
+        val right = imageBounds.left + panel.right.coerceIn(0f, 1f) * imageWidth
+        val bottom = imageBounds.top + panel.bottom.coerceIn(0f, 1f) * imageHeight
         if (right <= left || bottom <= top) return null
         return RectF(left, top, right, bottom)
     }

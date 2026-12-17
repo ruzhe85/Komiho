@@ -572,25 +572,21 @@ object ImageUtil {
     }
 
     /**
-     * Komiho (2026-11-04): 页面背景的统一入口。
+     * Komiho: 页面背景的统一入口。
      *
-     * 判据顺序很关键：**先按格式决定，再考虑「自动背景」**。
-     *
-     * 1. 只要图片格式**可能带透明通道**（PNG/WebP/GIF/AVIF/HEIF…，JPEG 不可能），
-     *    一律铺纯白底 —— 与 PDF 渲染同口径（`PdfRenderFallback` 是 eraseColor(WHITE) 后再画）。
-     *    这一步**不看主题、不看「自动背景」**：否则「自动」主题下会走进 chooseBackground，
-     *    而那里按四角采样判背景，透明角读出来是 `(0,0,0,0)`，一不小心又整页发黑
-     *    （透明 PNG 反复「修好又复现」就是这么来的）。
-     *    不透明像素会被图片自己盖住，所以对普通 PNG 页没有可见副作用。
-     * 2. JPEG 不可能带 alpha：维持原行为 —— 开「自动背景」按内容挑白/黑，否则留空（主题底色）。
+     * 只有「自动背景」才按图片内容挑白/黑；纯色和羊皮纸/牛皮纸档位返回 null，
+     * 让 [eu.kanade.tachiyomi.ui.reader.ReaderActivity] 的容器底色/纸纹透出来。
+     * 透明 PNG 的透明区已在解码链路用 [flattenOnWhite] 压白，不能在这里把所有
+     * 非 JPEG 页面都强制铺白，否则宽图 letterbox 区会把纯色主题覆盖成白色。
      */
     fun pageBackground(
         context: Context,
         imageSource: BufferedSource,
         automaticBackground: Boolean,
     ): Drawable? {
-        val type = runCatching { findImageType { imageSource.peek().inputStream() } }.getOrNull()
-        if (type != null && type != ImageType.JPEG) return Color.WHITE.toDrawable()
+        // 只有「自动背景」才按图片内容挑底色；纯色/纸化档位必须留空，
+        // 让 ReaderActivity 的容器底色透出来。之前对非 JPEG 一律返回纯白，
+        // 会把纯色主题（黑/灰）在宽图 letterbox 区覆盖成白色。
         return if (automaticBackground) chooseBackground(context, imageSource) else null
     }
 
@@ -666,7 +662,7 @@ object ImageUtil {
      * Algorithm for determining what background to accompany a comic/manga page
      */
     fun chooseBackground(context: Context, imageSource: BufferedSource): Drawable {
-        val decoder = ImageDecoder.newInstance(imageSource.inputStream())
+        val decoder = ImageDecoder.newInstance(imageSource.peek().inputStream())
         val image = decoder?.decode()
         decoder?.recycle()
 

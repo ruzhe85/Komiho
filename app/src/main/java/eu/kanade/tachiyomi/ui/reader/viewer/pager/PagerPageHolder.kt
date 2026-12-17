@@ -1155,6 +1155,7 @@ class PagerPageHolder(
         }
         // Komiho: 图片 ready 后再检测，确保不再和显示线程并发读取同一份 source。
         ensurePanelDetection()
+        refreshPanelSelectionBounds()
         // MihonSY: page image is Ready — let the auto-webtoon check run immediately
         // (its own guards make it a cheap no-op once done/decided).
         viewer.activity.onPageLoaded(page)
@@ -1173,6 +1174,7 @@ class PagerPageHolder(
         if (pendingPanelFocus) {
             applyPanelSlot()
         }
+        refreshPanelSelectionBounds()
     }
 
     /**
@@ -1188,6 +1190,7 @@ class PagerPageHolder(
      */
     override fun onScaleChanged(newScale: Float) {
         super.onScaleChanged(newScale)
+        refreshPanelSelectionBounds()
         viewer.activity.hideMenu()
     }
 

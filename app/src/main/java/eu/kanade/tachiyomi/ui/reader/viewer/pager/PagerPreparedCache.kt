@@ -267,7 +267,7 @@ object PagerPagePreparer {
         // ⚠️ 双页拆分 / 旋转合并**不走这条旁路**：那两步是在字节流上做的（`process()` 里
         // `dualPageRotateToFit` / `splitInHalf`，还带 `InsertPage` 的虚拟页插队），位图旁路绕过去
         // 后就等于「双页功能失效」——所以这两种设置开启时让给下面的字节路径。
-        val dualPageActive = viewer.config.dualPageSplit || viewer.config.dualPageRotateToFit ||
+        val dualPageActive = viewer.config.dualPageSplitActive || viewer.config.dualPageRotateToFit ||
             viewer.config.doublePages || extraPage != null
         if (!dualPageActive) {
             page.preRenderedBitmap?.let { provider ->
@@ -322,7 +322,7 @@ object PagerPagePreparer {
                 val isAnimated = ImageUtil.isAnimatedAndSupported(source1) ||
                     (source2 != null && ImageUtil.isAnimatedAndSupported(source2))
 
-                if (config.dualPageSplit) {
+                if (config.dualPageSplitActive) {
                     val itemSource = processPure(viewer, page, source1)
                         // C 方案：副作用分支（宽图分割需 onPageSplit 插 InsertPage）——
                         // 通用预处理照常缓存，布局处理留给 holder 补跑；增强预解码跳过
