@@ -82,6 +82,14 @@ class PagerConfig(
 
     var panelOrderingChangedListener: (() -> Unit)? = null
 
+    /** 当前屏幕高宽比：竖屏约 2.0，横屏约 0.45；用于决定竖长格拆几段。 */
+    val viewportHeightWidth: Float
+        get() {
+            val metrics = viewer.activity.resources.displayMetrics
+            if (metrics.widthPixels <= 0) return 0f
+            return metrics.heightPixels.toFloat() / metrics.widthPixels.toFloat()
+        }
+
     var landscapeZoom = false
         private set
 

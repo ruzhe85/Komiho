@@ -147,6 +147,29 @@ class PanelReadingTest {
     }
 
     @Test
+    fun `planner splits more slices for landscape viewport`() {
+        val panel = Panel(0.20f, 0.10f, 0.70f, 0.70f)
+
+        val portrait = PanelPlanner.plan(
+            ordered = listOf(panel),
+            bubbles = emptyList(),
+            pageWidth = 1200,
+            pageHeight = 1800,
+            viewportHeightWidth = 2.0f,
+        )
+        val landscape = PanelPlanner.plan(
+            ordered = listOf(panel),
+            bubbles = emptyList(),
+            pageWidth = 1200,
+            pageHeight = 1800,
+            viewportHeightWidth = 0.45f,
+        )
+
+        assertTrue(landscape.size > portrait.size)
+        assertTrue(landscape.size >= 4)
+    }
+
+    @Test
     fun `planner splits a tall panel for width fill card`() {
         val tall = Panel(0.20f, 0.02f, 0.70f, 0.98f)
 
@@ -194,6 +217,43 @@ class PanelReadingTest {
 
         assertEquals(5, filled.size)
         assertTrue(filled.any { it.left > 0.2f && it.right < 0.8f && it.top > 0.2f && it.bottom < 0.8f })
+    }
+
+    @Test
+    fun `spread ignores a cross gutter box and still detects the page`() {
+        val leftTop = Panel(0.05f, 0.05f, 0.45f, 0.45f)
+        val leftBottom = Panel(0.05f, 0.55f, 0.45f, 0.95f)
+        val crossGutter = Panel(0.30f, 0.30f, 0.70f, 0.70f)
+
+        val (panels, reliable) = PanelPipeline.zoomRegions(
+            panels = listOf(leftTop, leftBottom, crossGutter),
+            bubbles = emptyList(),
+            pageWidth = 2400,
+            pageHeight = 1800,
+            rightToLeft = true,
+            spread = true,
+        )
+
+        assertTrue(reliable)
+        assertEquals(2, panels.size)
+    }
+
+    @Test
+    fun `spread keeps working when one half has no panels`() {
+        val leftTop = Panel(0.05f, 0.05f, 0.45f, 0.45f)
+        val leftBottom = Panel(0.05f, 0.55f, 0.45f, 0.95f)
+
+        val (panels, reliable) = PanelPipeline.zoomRegions(
+            panels = listOf(leftTop, leftBottom),
+            bubbles = emptyList(),
+            pageWidth = 2400,
+            pageHeight = 1800,
+            rightToLeft = true,
+            spread = true,
+        )
+
+        assertTrue(reliable)
+        assertEquals(2, panels.size)
     }
 
     @Test

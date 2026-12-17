@@ -20,18 +20,22 @@ object PanelPipeline {
         spread: Boolean = false,
         invertDoublePages: Boolean = false,
         orderingMode: PanelOrderingMode = PanelOrderingMode.AUTO,
+        viewportHeightWidth: Float = 0f,
     ): Pair<List<Panel>, Boolean> {
         if (panels.isEmpty()) {
             return listOf(Panel.FULL_PAGE) to false
         }
 
-        // 先对模型原始结果做可靠性判断，再补漏；补漏不能把本来可靠的页面推到
-        // “重叠过多”而退整页。
-        if (!PanelReliability.isReliable(panels)) {
+        // 双页先过滤跨中缝的框，再判断可靠性：一个跨页大框不应该把整张跨页的
+        // 其余分镜一起判成不可靠（横屏/平板双页分镜失效的常见原因）。
+        val basePanels = if (spread) panels.filterNot { it.crossesGutter() } else panels
+        if (!PanelReliability.isReliable(basePanels)) {
             return listOf(Panel.FULL_PAGE) to false
         }
-        val filled = PanelGapFiller.fill(panels)
-        if (filled !== panels && !PanelReliability.isReliable(filled)) {
+        // 双页合并图不能跨中缝补漏：补出来的中心框会被 planSpread 判定为跨页大格，
+        // 导致横屏/平板双页时整页直接退整页。
+        val filled = if (spread) basePanels else PanelGapFiller.fill(panels)
+        if (!spread && filled !== panels && !PanelReliability.isReliable(filled)) {
             return listOf(Panel.FULL_PAGE) to false
         }
 
@@ -44,9 +48,18 @@ object PanelPipeline {
                 rightToLeft = rightToLeft,
                 invertDoublePages = invertDoublePages,
                 orderingMode = orderingMode,
+                viewportHeightWidth = viewportHeightWidth,
             )
         } else {
-            planSinglePage(filled, bubbles, pageWidth, pageHeight, rightToLeft, orderingMode)
+            planSinglePage(
+                panels = filled,
+                bubbles = bubbles,
+                pageWidth = pageWidth,
+                pageHeight = pageHeight,
+                rightToLeft = rightToLeft,
+                orderingMode = orderingMode,
+                viewportHeightWidth = viewportHeightWidth,
+            )
         }
 
         // 规划器可能把两个小格合成一格，导致整页退整页；单页场景宁可保留原始
@@ -79,6 +92,7 @@ object PanelPipeline {
         pageHeight: Int,
         rightToLeft: Boolean,
         orderingMode: PanelOrderingMode,
+        viewportHeightWidth: Float,
     ): List<Panel> {
         val ordered = PanelOrdering.order(panels, rightToLeft, orderingMode)
         return PanelPlanner.plan(
@@ -87,6 +101,7 @@ object PanelPipeline {
             pageWidth = pageWidth,
             pageHeight = pageHeight,
             config = configFor(rightToLeft),
+            viewportHeightWidth = viewportHeightWidth,
         )
     }
 
@@ -105,22 +120,27 @@ object PanelPipeline {
         rightToLeft: Boolean,
         invertDoublePages: Boolean,
         orderingMode: PanelOrderingMode,
+        viewportHeightWidth: Float,
     ): List<Panel> {
-        val crossesGutter = panels.any { it.left < 0.45f && it.right > 0.55f }
-        if (crossesGutter) return emptyList()
+        val nonCrossing = panels.filterNot { it.crossesGutter() }
+        if (nonCrossing.size < 2) return emptyList()
 
-        val leftPanels = panels.filter { it.centerX < 0.5f }
-        val rightPanels = panels.filter { it.centerX >= 0.5f }
-        if (leftPanels.isEmpty() || rightPanels.isEmpty()) return emptyList()
+        val leftPanels = nonCrossing.filter { it.centerX < 0.5f }
+        val rightPanels = nonCrossing.filter { it.centerX >= 0.5f }
+        if (leftPanels.isEmpty() && rightPanels.isEmpty()) return emptyList()
 
         // 第一页画在左还是右由 PagerPageHolder.mergePages 的 isLTR 决定：
         // isLTR = (viewer !is R2LPagerViewer) xor invertDoublePages
         // 所以第一页（阅读顺序第一页）在右侧 = rightToLeft xor invertDoublePages。
         val firstHalfIsRight = rightToLeft xor invertDoublePages
-        val halves = if (firstHalfIsRight) {
-            listOf(0.5f..1f to rightPanels, 0f..0.5f to leftPanels)
-        } else {
-            listOf(0f..0.5f to leftPanels, 0.5f..1f to rightPanels)
+        val halves = buildList {
+            if (firstHalfIsRight) {
+                if (rightPanels.isNotEmpty()) add(0.5f..1f to rightPanels)
+                if (leftPanels.isNotEmpty()) add(0f..0.5f to leftPanels)
+            } else {
+                if (leftPanels.isNotEmpty()) add(0f..0.5f to leftPanels)
+                if (rightPanels.isNotEmpty()) add(0.5f..1f to rightPanels)
+            }
         }
         val result = ArrayList<Panel>(panels.size)
 
@@ -133,6 +153,7 @@ object PanelPipeline {
                 pageWidth = pageWidth,
                 pageHeight = pageHeight,
                 config = configFor(rightToLeft),
+                viewportHeightWidth = viewportHeightWidth,
             )
         }
         return result
@@ -141,4 +162,6 @@ object PanelPipeline {
     private fun configFor(rightToLeft: Boolean): PanelPlanner.Config {
         return if (rightToLeft) PanelPlanner.Config.MANGA else PanelPlanner.Config()
     }
+
+    private fun Panel.crossesGutter(): Boolean = left < 0.45f && right > 0.55f
 }
