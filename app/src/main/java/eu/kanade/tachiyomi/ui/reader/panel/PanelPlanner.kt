@@ -53,10 +53,11 @@ object PanelPlanner {
         pageWidth: Int,
         pageHeight: Int,
         config: Config = Config(),
+        areaScale: Float = 1f,
     ): List<Panel> {
         if (ordered.isEmpty()) return emptyList()
         val pageAspect = if (pageHeight > 0) pageWidth.toFloat() / pageHeight else 1f
-        val merged = mergeSmall(ordered, config)
+        val merged = mergeSmall(ordered, config, areaScale)
 
         val result = ArrayList<Panel>(merged.size)
         for (region in merged) {
@@ -75,12 +76,12 @@ object PanelPlanner {
         return result.filter { it.isValid() }
     }
 
-    private fun mergeSmall(ordered: List<Panel>, config: Config): List<Region> {
+    private fun mergeSmall(ordered: List<Panel>, config: Config, areaScale: Float): List<Region> {
         val regions = ArrayList<Region>(ordered.size)
         var index = 0
         while (index < ordered.size) {
             val current = ordered[index]
-            if (current.area >= config.smallAreaFraction) {
+            if (current.area * areaScale >= config.smallAreaFraction) {
                 regions += Region(current)
                 index++
                 continue
@@ -93,7 +94,7 @@ object PanelPlanner {
 
             while (nextIndex + 1 < ordered.size && count < config.maxMergeCount) {
                 val next = ordered[nextIndex + 1]
-                if (next.area >= config.smallAreaFraction) break
+                if (next.area * areaScale >= config.smallAreaFraction) break
                 val stepDirection = adjacencyDirection(ordered[nextIndex], next, config)
                 if (stepDirection == Direction.NONE) break
                 if (direction != Direction.NONE && direction != stepDirection) break

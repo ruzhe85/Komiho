@@ -216,6 +216,24 @@ class PanelReadingTest {
     }
 
     @Test
+    fun `spread does not merge two normal half page panels`() {
+        val leftFirst = Panel(0.05f, 0.05f, 0.23f, 0.30f)
+        val leftSecond = Panel(0.25f, 0.05f, 0.43f, 0.30f)
+
+        val (panels, reliable) = PanelPipeline.zoomRegions(
+            panels = listOf(leftFirst, leftSecond),
+            bubbles = emptyList(),
+            pageWidth = 2400,
+            pageHeight = 1800,
+            rightToLeft = true,
+            spread = true,
+        )
+
+        assertTrue(reliable)
+        assertEquals(2, panels.size)
+    }
+
+    @Test
     fun `spread keeps working when one half has no panels`() {
         val leftTop = Panel(0.05f, 0.05f, 0.45f, 0.45f)
         val leftBottom = Panel(0.05f, 0.55f, 0.45f, 0.95f)

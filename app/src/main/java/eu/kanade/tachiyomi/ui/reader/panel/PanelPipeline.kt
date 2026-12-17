@@ -140,6 +140,8 @@ object PanelPipeline {
                 pageWidth = pageWidth,
                 pageHeight = pageHeight,
                 config = configFor(rightToLeft),
+                // 半页坐标归一化到整张跨页后面积减半；还原成单页面积再判断“小格合并”。
+                areaScale = 2f,
             )
         }
         return result
