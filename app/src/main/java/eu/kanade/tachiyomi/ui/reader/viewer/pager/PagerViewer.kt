@@ -37,7 +37,6 @@ import tachiyomi.core.common.util.system.logcat
 import uy.kohesive.injekt.injectLazy
 import kotlin.math.abs
 import kotlin.math.min
-import kotlin.math.roundToInt
 
 /**
  * Implementation of a [Viewer] to display pages with a [ViewPager].
@@ -115,7 +114,6 @@ abstract class PagerViewer(val activity: ReaderActivity) : Viewer {
                 extraPage?.stream != null,
             invertDoublePages = config.invertDoublePages,
             orderingMode = config.panelOrderingMode,
-            viewportHeightWidth = (config.viewportHeightWidth * 20f).roundToInt() / 20f,
             transformKey = config.panelGeometryFingerprint(),
         )
     }

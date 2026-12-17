@@ -147,29 +147,6 @@ class PanelReadingTest {
     }
 
     @Test
-    fun `planner splits more slices for landscape viewport`() {
-        val panel = Panel(0.20f, 0.10f, 0.70f, 0.70f)
-
-        val portrait = PanelPlanner.plan(
-            ordered = listOf(panel),
-            bubbles = emptyList(),
-            pageWidth = 1200,
-            pageHeight = 1800,
-            viewportHeightWidth = 2.0f,
-        )
-        val landscape = PanelPlanner.plan(
-            ordered = listOf(panel),
-            bubbles = emptyList(),
-            pageWidth = 1200,
-            pageHeight = 1800,
-            viewportHeightWidth = 0.45f,
-        )
-
-        assertTrue(landscape.size > portrait.size)
-        assertTrue(landscape.size >= 4)
-    }
-
-    @Test
     fun `planner splits a tall panel for width fill card`() {
         val tall = Panel(0.20f, 0.02f, 0.70f, 0.98f)
 

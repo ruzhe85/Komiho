@@ -84,7 +84,6 @@ internal class TflitePanelDetector private constructor(
         spread: Boolean,
         invertDoublePages: Boolean,
         orderingMode: PanelOrderingMode = PanelOrderingMode.AUTO,
-        viewportHeightWidth: Float = 0f,
     ): PanelPage {
         val started = android.os.SystemClock.uptimeMillis()
         val result = runCatching { run(page) }
@@ -102,7 +101,6 @@ internal class TflitePanelDetector private constructor(
             spread = spread,
             invertDoublePages = invertDoublePages,
             orderingMode = orderingMode,
-            viewportHeightWidth = viewportHeightWidth,
         )
         val elapsed = android.os.SystemClock.uptimeMillis() - started
         DiagLog.d(

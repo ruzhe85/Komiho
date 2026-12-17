@@ -20,7 +20,6 @@ object PanelPipeline {
         spread: Boolean = false,
         invertDoublePages: Boolean = false,
         orderingMode: PanelOrderingMode = PanelOrderingMode.AUTO,
-        viewportHeightWidth: Float = 0f,
     ): Pair<List<Panel>, Boolean> {
         if (panels.isEmpty()) {
             return listOf(Panel.FULL_PAGE) to false
@@ -48,18 +47,9 @@ object PanelPipeline {
                 rightToLeft = rightToLeft,
                 invertDoublePages = invertDoublePages,
                 orderingMode = orderingMode,
-                viewportHeightWidth = viewportHeightWidth,
             )
         } else {
-            planSinglePage(
-                panels = filled,
-                bubbles = bubbles,
-                pageWidth = pageWidth,
-                pageHeight = pageHeight,
-                rightToLeft = rightToLeft,
-                orderingMode = orderingMode,
-                viewportHeightWidth = viewportHeightWidth,
-            )
+            planSinglePage(filled, bubbles, pageWidth, pageHeight, rightToLeft, orderingMode)
         }
 
         // 规划器可能把两个小格合成一格，导致整页退整页；单页场景宁可保留原始
@@ -92,7 +82,6 @@ object PanelPipeline {
         pageHeight: Int,
         rightToLeft: Boolean,
         orderingMode: PanelOrderingMode,
-        viewportHeightWidth: Float,
     ): List<Panel> {
         val ordered = PanelOrdering.order(panels, rightToLeft, orderingMode)
         return PanelPlanner.plan(
@@ -101,7 +90,6 @@ object PanelPipeline {
             pageWidth = pageWidth,
             pageHeight = pageHeight,
             config = configFor(rightToLeft),
-            viewportHeightWidth = viewportHeightWidth,
         )
     }
 
@@ -120,7 +108,6 @@ object PanelPipeline {
         rightToLeft: Boolean,
         invertDoublePages: Boolean,
         orderingMode: PanelOrderingMode,
-        viewportHeightWidth: Float,
     ): List<Panel> {
         val nonCrossing = panels.filterNot { it.crossesGutter() }
         if (nonCrossing.size < 2) return emptyList()
@@ -153,7 +140,6 @@ object PanelPipeline {
                 pageWidth = pageWidth,
                 pageHeight = pageHeight,
                 config = configFor(rightToLeft),
-                viewportHeightWidth = viewportHeightWidth,
             )
         }
         return result
