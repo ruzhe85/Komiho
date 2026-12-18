@@ -200,6 +200,12 @@ class ReaderPreferences(
         0,
     )
 
+    /** Komiho: 新页分镜预览。开启时进入新页先显示整页分镜框，关闭后直接进入第一个分镜。 */
+    val panelPreview: Preference<Boolean> = preferenceStore.getBoolean(
+        "pref_panel_preview",
+        true,
+    )
+
     /**
      * Komiho: 「自动放大跨页扫描」。
      *

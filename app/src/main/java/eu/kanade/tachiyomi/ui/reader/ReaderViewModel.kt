@@ -1720,6 +1720,13 @@ class ReaderViewModel @JvmOverloads constructor(
         mutableState.update { it.copy(doublePages = doublePages) }
     }
 
+    fun setPanelProgress(current: Int, total: Int) {
+        val progress = if (current in 1..total) PanelProgress(current, total) else null
+        mutableState.update { state ->
+            if (state.panelProgress == progress) state else state.copy(panelProgress = progress)
+        }
+    }
+
     fun openAutoScrollHelpDialog() {
         mutableState.update { it.copy(dialog = Dialog.AutoScrollHelp) }
     }
@@ -2127,6 +2134,11 @@ class ReaderViewModel @JvmOverloads constructor(
         }
     }
 
+    data class PanelProgress(
+        val current: Int,
+        val total: Int,
+    )
+
     @Immutable
     data class State(
         val manga: Manga? = null,
@@ -2141,6 +2153,8 @@ class ReaderViewModel @JvmOverloads constructor(
         val viewer: Viewer? = null,
         val dialog: Dialog? = null,
         val menuVisible: Boolean = false,
+        /** 分镜卡片显示期间的分镜进度；非空时状态栏页码项显示为“当前分镜/总分镜 [当前页]”。 */
+        val panelProgress: PanelProgress? = null,
         @IntRange(from = -100, to = 100) val brightnessOverlayValue: Int = 0,
 
         // SY -->

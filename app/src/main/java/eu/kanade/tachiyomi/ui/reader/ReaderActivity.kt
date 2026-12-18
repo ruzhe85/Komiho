@@ -493,6 +493,8 @@ class ReaderActivity : BaseActivity() {
                 ReaderPageIndicator(
                     currentPage = state.currentPage,
                     totalPages = state.totalPages,
+                    panelCurrent = state.panelProgress?.current ?: 0,
+                    panelTotal = state.panelProgress?.total ?: 0,
                     modifier = Modifier
                         .align(indicatorAlignment)
                         // Komiho: 靠边时的退让量。圆角屏（R 角）上贴边会被弧线切掉一角，

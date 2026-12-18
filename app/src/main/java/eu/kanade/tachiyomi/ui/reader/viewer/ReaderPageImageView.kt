@@ -211,13 +211,18 @@ open class ReaderPageImageView @JvmOverloads constructor(
         panelCardOverlay.onExitPanel = onPanelCardExit
         panelCardOverlay.show(bitmap, panel, index, total)
         panelCardOverlay.bringToFront()
+        onPanelCardProgressChanged?.invoke(index, total)
     }
 
     /** 分镜卡片内点击“整页”回到整页预览；由 PagerPageHolder 注入。 */
     var onPanelCardExit: (() -> Unit)? = null
 
+    /** 分镜进度（当前分镜/总分镜）变化；0/0 表示已退出分镜卡片。 */
+    var onPanelCardProgressChanged: ((current: Int, total: Int) -> Unit)? = null
+
     fun hidePanelCard() {
         panelCardOverlay.hide()
+        onPanelCardProgressChanged?.invoke(0, 0)
     }
 
     /**

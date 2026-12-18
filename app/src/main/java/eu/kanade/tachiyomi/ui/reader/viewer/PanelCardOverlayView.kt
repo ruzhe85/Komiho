@@ -8,7 +8,6 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Rect
 import android.graphics.RectF
-import android.graphics.Typeface
 import android.view.GestureDetector
 import android.view.MotionEvent
 import android.view.View
@@ -27,34 +26,28 @@ import kotlin.math.max
 internal class PanelCardOverlayView(context: Context) : View(context) {
 
     private val density = resources.displayMetrics.density
-    private val labelHeight = 30f * density
-    private val exitText = context.stringResource(MR.strings.panel_card_exit)
+    private val scaledDensity = resources.displayMetrics.scaledDensity
+    private val exitContentDescription = context.stringResource(MR.strings.panel_card_exit)
 
     private val backgroundPaint = Paint().apply {
         color = Color.BLACK
         style = Paint.Style.FILL
     }
     private val bitmapPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
-    private val labelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.WHITE
-        textAlign = Paint.Align.CENTER
-        textSize = 14f * density
-        typeface = Typeface.DEFAULT_BOLD
-    }
     private val hintPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.argb(210, 255, 255, 255)
         textAlign = Paint.Align.CENTER
-        textSize = 13f * density
-    }
-    private val exitTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.WHITE
-        textAlign = Paint.Align.CENTER
-        textSize = 12f * density
-        typeface = Typeface.DEFAULT_BOLD
+        textSize = 12f * scaledDensity
     }
     private val exitBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.argb(105, 255, 255, 255)
         style = Paint.Style.FILL
+    }
+    private val exitIconPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color(235, 235, 235)
+        style = Paint.Style.STROKE
+        strokeWidth = 2f * density
+        strokeCap = Paint.Cap.ROUND
     }
 
     private var bitmap: Bitmap? = null
@@ -93,6 +86,7 @@ internal class PanelCardOverlayView(context: Context) : View(context) {
         visibility = GONE
         isClickable = true
         isFocusable = false
+        contentDescription = exitContentDescription
         setWillNotDraw(false)
     }
 
@@ -150,9 +144,6 @@ internal class PanelCardOverlayView(context: Context) : View(context) {
         }
 
         if (pageCount > 0) {
-            val label = "$pageIndex / $pageCount"
-            val baseline = height - 12f * density
-            canvas.drawText(label, width / 2f, baseline, labelPaint)
             drawExitButton(canvas)
         }
     }
@@ -161,16 +152,16 @@ internal class PanelCardOverlayView(context: Context) : View(context) {
         val rect = exitButtonRect()
         exitBgPaint.color = Color.argb(if (exitPressed) 170 else 105, 255, 255, 255)
         canvas.drawRoundRect(rect, 6f * density, 6f * density, exitBgPaint)
-        val baseline = rect.centerY() - (exitTextPaint.descent() + exitTextPaint.ascent()) / 2f
-        canvas.drawText(exitText, rect.centerX(), baseline, exitTextPaint)
+        val inset = 8f * density
+        canvas.drawLine(rect.left + inset, rect.top + inset, rect.right - inset, rect.bottom - inset, exitIconPaint)
+        canvas.drawLine(rect.right - inset, rect.top + inset, rect.left + inset, rect.bottom - inset, exitIconPaint)
     }
 
     private fun exitButtonRect(): RectF {
-        val w = 56f * density
-        val h = 24f * density
+        val size = 28f * density
         val right = width - 10f * density
-        val bottom = height - 3f * density
-        return RectF(right - w, bottom - h, right, bottom)
+        val top = 10f * density
+        return RectF(right - size, top, right, top + size)
     }
 
     private fun fitBaseRect(image: Bitmap, panel: Panel, stage: RectF): Boolean {
@@ -311,6 +302,6 @@ internal class PanelCardOverlayView(context: Context) : View(context) {
     }
 
     private fun stageRect(): RectF {
-        return RectF(0f, 0f, width.toFloat(), max(1f, height - labelHeight))
+        return RectF(0f, 0f, width.toFloat(), max(1f, height.toFloat()))
     }
 }

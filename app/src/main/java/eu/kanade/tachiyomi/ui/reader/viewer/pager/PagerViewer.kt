@@ -334,6 +334,11 @@ abstract class PagerViewer(val activity: ReaderActivity) : Viewer {
             page?.let(::getPageHolder)?.ensurePanelDetection()
         }
 
+        config.panelPreviewChangedListener = { enabled ->
+            val page = currentPage as? ReaderPage
+            page?.let(::getPageHolder)?.onPanelPreviewChanged(enabled)
+        }
+
         // 基线：此刻适配器就是按这些设置建的，所以紧接着的首发回调不该触发重建。
         lastImageFingerprint = config.imageFingerprint()
 

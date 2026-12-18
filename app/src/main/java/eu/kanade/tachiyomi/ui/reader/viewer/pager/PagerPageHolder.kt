@@ -158,6 +158,8 @@ class PagerPageHolder(
     private var lastPreparedPairComplete = false
     private var panelPage: PanelPage? = null
     private var panelSlot = 0
+    /** 按 × 退出卡片时记住的分镜位置；再次进入分镜从此处继续，不回到第 1 格。 */
+    private var panelResumeSlot = 0
     private var panelJob: Job? = null
     private var pendingPanelFocus = false
     private var panelRetryCount = 0
@@ -171,6 +173,12 @@ class PagerPageHolder(
 
     init {
         onPanelCardExit = { exitPanelCard() }
+        onPanelCardProgressChanged = { current, total ->
+            // 离屏 holder detach/hide 不能把当前可见页的分镜进度清掉。
+            if (total > 0 || viewer.isCurrentItem(item)) {
+                viewer.activity.viewModel.setPanelProgress(current, total)
+            }
+        }
         // Komiho 诊断：记录 holder 实例身份 —— 用于判断「同一页被增强两次」是
         // 两个 holder 实例各算一次，还是同一个 holder 被调了两次 setImage。
         eu.kanade.tachiyomi.diagnostic.DiagLog.d(
@@ -272,6 +280,7 @@ class PagerPageHolder(
         val firstSelection = !pageSelectedOnce
         pageSelectedOnce = true
         panelSlot = 0
+        panelResumeSlot = 0
         panelPage = null
         hidePanelSelection()
         clearPanelCardBitmap()
@@ -299,6 +308,25 @@ class PagerPageHolder(
         // 最后一格继续向前直接交给 Pager 翻下一页，不再插入“出场整页”这一拍。
         val lastSlot = result.panels.size
         panelSlot = panelSlot.coerceIn(0, lastSlot)
+
+        // 从“×”退出后的整页重新进入分镜：回到退出时所在的分镜；
+        // 继续翻进入下一格，后退进入上一格（第 1 格后退仍交给 Pager 翻上一页）。
+        if (panelSlot == 0 && panelResumeSlot in 1..lastSlot) {
+            val resume = panelResumeSlot
+            panelResumeSlot = 0
+            val target = if (forward) resume else resume - 1
+            if (target >= 1) {
+                panelSlot = target
+                applyPanelSlot()
+                eu.kanade.tachiyomi.diagnostic.DiagLog.d(
+                    "KomihoPanel",
+                    "resume page=${page.index} forward=$forward slot=$panelSlot/${result.panels.size}",
+                )
+                return true
+            }
+            return false
+        }
+
         val nextSlot = if (forward) panelSlot + 1 else panelSlot - 1
         if (nextSlot < 0 || nextSlot > lastSlot) return false
 
@@ -337,6 +365,7 @@ class PagerPageHolder(
         clearPanelCardBitmap()
         val wasFocused = panelSlot != 0 || pendingPanelFocus
         panelSlot = 0
+        panelResumeSlot = 0
         pendingPanelFocus = false
         panelRetryCount = 0
         // 只在确实进入过分镜时才回整页；用户单纯关开关时不要打断他自己的缩放/平移。
@@ -362,17 +391,14 @@ class PagerPageHolder(
         lastPanelKey = key
         viewer.panelRepository.cached(key)?.let {
             panelPage = it
-            if (panelSlot > 0) {
-                applyPanelSlot()
-            } else {
-                showPanelSelectionIfNeeded()
-            }
+            handlePanelPageReady(it)
             return
         }
 
         // 新几何的检测开始前先丢掉旧结果，避免用户点到上一套坐标的格子。
         panelPage = null
         panelSlot = 0
+        panelResumeSlot = 0
         clearPanelCardBitmap()
         pendingPanelFocus = false
         panelJob = viewer.scope.launch {
@@ -414,12 +440,7 @@ class PagerPageHolder(
             withUIContext {
                 if (viewer.isCurrentItem(item) && viewer.config.panelReading) {
                     panelPage = result
-                    if (!result.isUsable) panelSlot = 0
-                    if (panelSlot > 0) {
-                        applyPanelSlot()
-                    } else {
-                        showPanelSelectionIfNeeded()
-                    }
+                    handlePanelPageReady(result)
                     eu.kanade.tachiyomi.diagnostic.DiagLog.d(
                         "KomihoPanel",
                         "page=${page.index} ready=${result.isUsable} " +
@@ -430,10 +451,50 @@ class PagerPageHolder(
         }
     }
 
+    /** 检测结果就绪后决定：留在整页预览，还是关闭预览后直接进入分镜。 */
+    private fun handlePanelPageReady(result: PanelPage) {
+        if (!result.isUsable) {
+            panelSlot = 0
+            panelResumeSlot = 0
+        }
+        when {
+            panelSlot > 0 -> applyPanelSlot()
+            result.isUsable && !viewer.config.panelPreview -> enterPanelFromPreview()
+            else -> showPanelSelectionIfNeeded()
+        }
+    }
+
+    private fun enterPanelFromPreview(): Boolean {
+        val result = panelPage ?: return false
+        if (!result.isUsable || result.panels.isEmpty()) return false
+        val target = panelResumeSlot.takeIf { it in 1..result.panels.size } ?: 1
+        panelResumeSlot = 0
+        panelSlot = target
+        applyPanelSlot()
+        eu.kanade.tachiyomi.diagnostic.DiagLog.d(
+            "KomihoPanel",
+            "enter page=${page.index} slot=$panelSlot/${result.panels.size} preview=${viewer.config.panelPreview}",
+        )
+        return true
+    }
+
+    /** 快速设置里切换“新页分镜预览”时立即作用于当前页。 */
+    fun onPanelPreviewChanged(enabled: Boolean) {
+        if (!viewer.config.panelReading || !viewer.supportsPanelReading) return
+        if (!enabled) {
+            hidePanelSelection()
+            if (panelSlot == 0) enterPanelFromPreview()
+        } else if (panelSlot == 0) {
+            showPanelSelectionIfNeeded()
+        }
+    }
+
     /** 分镜卡片“整页”按钮：退出卡片，回到整页预览并重新显示分镜框。 */
     private fun exitPanelCard() {
         if (panelSlot == 0) return
         viewer.suppressPanelCardExitTap()
+        val lastSlot = panelPage?.panels?.size ?: 0
+        panelResumeSlot = panelSlot.coerceIn(1, lastSlot.coerceAtLeast(1))
         pendingPanelFocus = false
         panelSlot = 0
         applyPanelSlot()

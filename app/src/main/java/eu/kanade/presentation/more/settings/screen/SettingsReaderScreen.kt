@@ -352,6 +352,12 @@ object SettingsReaderScreen : SearchableSettings {
                     title = stringResource(MR.strings.pref_panel_reading),
                     subtitle = stringResource(MR.strings.pref_panel_reading_summary),
                 ),
+                Preference.PreferenceItem.SwitchPreference(
+                    preference = readerPreferences.panelPreview,
+                    title = stringResource(MR.strings.pref_panel_preview),
+                    subtitle = stringResource(MR.strings.pref_panel_preview_summary),
+                    enabled = panelReading,
+                ),
                 Preference.PreferenceItem.ListPreference(
                     preference = readerPreferences.panelOrderingMode,
                     entries = ReaderPreferences.PanelOrderingModes

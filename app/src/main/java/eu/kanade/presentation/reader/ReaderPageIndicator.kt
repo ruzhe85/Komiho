@@ -47,12 +47,19 @@ fun ReaderPageIndicator(
     totalPages: Int,
     items: List<StatusItem>,
     modifier: Modifier = Modifier,
+    panelCurrent: Int = 0,
+    panelTotal: Int = 0,
 ) {
     val pagesLoaded = currentPage > 0 && totalPages > 0
     val clock = if (StatusItem.CLOCK in items) rememberClockText() else null
     val battery = if (StatusItem.BATTERY in items) rememberBatteryLevel() else null
+    val inPanel = panelCurrent > 0 && panelTotal > 0
     val pageText = if (StatusItem.PAGE_NUMBER in items && pagesLoaded) {
-        "$currentPage / $totalPages"
+        if (inPanel) {
+            "$panelCurrent/$panelTotal [${currentPage}]"
+        } else {
+            "$currentPage / $totalPages"
+        }
     } else {
         null
     }

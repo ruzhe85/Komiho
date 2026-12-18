@@ -181,6 +181,10 @@ private fun ColumnScope.PagerViewerSettings(screenModel: ReaderSettingsScreenMod
         pref = screenModel.preferences.panelReading,
     )
     if (panelReading) {
+        CheckboxItem(
+            label = stringResource(MR.strings.pref_panel_preview),
+            pref = screenModel.preferences.panelPreview,
+        )
         val panelOrderingMode by screenModel.preferences.panelOrderingMode.collectAsState()
         SettingsChipRow(MR.strings.pref_panel_ordering) {
             ReaderPreferences.PanelOrderingModes.mapIndexed { index, title ->

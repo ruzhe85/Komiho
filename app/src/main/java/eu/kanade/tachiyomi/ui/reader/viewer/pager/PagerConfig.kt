@@ -83,6 +83,12 @@ class PagerConfig(
 
     var panelOrderingChangedListener: (() -> Unit)? = null
 
+    /** Komiho: 新页分镜预览；关闭后新页检测完成直接进入第一个分镜。 */
+    var panelPreview = readerPreferences.panelPreview.get()
+        private set
+
+    var panelPreviewChangedListener: ((Boolean) -> Unit)? = null
+
     var landscapeZoom = false
         private set
 
@@ -256,6 +262,12 @@ class PagerConfig(
             .register(
                 { panelOrderingMode = PanelOrderingMode.fromPreference(it) },
                 { panelOrderingChangedListener?.invoke() },
+            )
+
+        readerPreferences.panelPreview
+            .register(
+                { panelPreview = it },
+                { panelPreviewChangedListener?.invoke(it) },
             )
 
         readerPreferences.landscapeZoom
