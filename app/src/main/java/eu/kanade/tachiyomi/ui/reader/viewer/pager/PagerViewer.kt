@@ -256,7 +256,8 @@ abstract class PagerViewer(val activity: ReaderActivity) : Viewer {
         pager.id = R.id.reader_pager
         pager.adapter = adapter
         pager.addOnPageChangeListener(pagerListener)
-        pager.tapListener = { event ->
+        pager.tapListener = tap@{ event ->
+            if (android.os.SystemClock.uptimeMillis() <= suppressTapUntil) return@tap
             val viewPosition = IntArray(2)
             pager.getLocationOnScreen(viewPosition)
             val viewPositionRelativeToWindow = IntArray(2)
@@ -428,6 +429,13 @@ abstract class PagerViewer(val activity: ReaderActivity) : Viewer {
         pager.children
             .filterIsInstance<PagerPageHolder>()
             .firstOrNull { it.item.first == page || it.item.second == page }
+
+    private var suppressTapUntil = 0L
+
+    /** 分镜卡片“整页”按钮消费掉当前这次点击，避免同一次抬手又被 Pager 当成翻格。 */
+    fun suppressPanelCardExitTap() {
+        suppressTapUntil = android.os.SystemClock.uptimeMillis() + 600L
+    }
 
     /**
      * [item] 是否为当前显示项（Komiho P3 判「可见页」用；双页时 item = page to extraPage）。

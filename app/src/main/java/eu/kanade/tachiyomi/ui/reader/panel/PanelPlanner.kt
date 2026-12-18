@@ -7,9 +7,8 @@ import kotlin.math.min
  *
  * 检测器给出的是“画面里有哪些格子”，不是“用户应该按什么节奏看”。这里负责：
  * - 相邻小格合并，避免连点很多次只移动一点；
- * - 极窄且高的长条格按气泡间隙拆分；
- * - 不切断完整对白气泡；
- * - 普通格和宽横幅不做无意义的横竖切分。
+ * - 普通格和宽横幅不做无意义的横竖切分；
+ * - 一个检测框就是一个分镜，不再按高宽比把竖长方格拆成多格。
  */
 object PanelPlanner {
 
@@ -22,11 +21,6 @@ object PanelPlanner {
         val maxMergeCount: Int = 3,
         val maxMergedWidthFraction: Float = 0.55f,
         val maxMergedHeightFraction: Float = 0.45f,
-        val cutCentralMin: Float = 0.30f,
-        val cutCentralMax: Float = 0.70f,
-        /** 卡片按宽度铺满时，超过这个高宽比就拆成上下两段，避免整格缩小或裁掉下半。 */
-        val maxPanelHeightWidth: Float = 1.75f,
-        val maxSplitDepth: Int = 2,
     ) {
         companion object {
             val MANGA = Config(
@@ -47,6 +41,7 @@ object PanelPlanner {
         VERTICAL,
     }
 
+    @Suppress("UNUSED_PARAMETER")
     fun plan(
         ordered: List<Panel>,
         bubbles: List<Panel>,
@@ -56,24 +51,9 @@ object PanelPlanner {
         areaScale: Float = 1f,
     ): List<Panel> {
         if (ordered.isEmpty()) return emptyList()
-        val pageAspect = if (pageHeight > 0) pageWidth.toFloat() / pageHeight else 1f
-        val merged = mergeSmall(ordered, config, areaScale)
-
-        val result = ArrayList<Panel>(merged.size)
-        for (region in merged) {
-            if (!region.merged) {
-                result += splitForCard(
-                    panel = region.panel,
-                    bubbles = bubbles,
-                    pageAspect = pageAspect,
-                    config = config,
-                    depth = 0,
-                )
-            } else {
-                result += region.panel
-            }
-        }
-        return result.filter { it.isValid() }
+        return mergeSmall(ordered, config, areaScale)
+            .map { it.panel }
+            .filter { it.isValid() }
     }
 
     private fun mergeSmall(ordered: List<Panel>, config: Config, areaScale: Float): List<Region> {
@@ -142,86 +122,4 @@ object PanelPlanner {
         }
     }
 
-    /**
-     * B2：卡片按宽度铺满。若面板实际高宽比超过屏幕可容纳范围，就沿气泡间隙
-     * 递归拆成上下段，宁可多一次点击，也不要把整格缩回小屏。
-     */
-    private fun shouldSplitForCard(panel: Panel, pageAspect: Float, config: Config): Boolean {
-        if (panel.width <= 0.0001f || panel.height <= 0.0001f) return false
-        if (pageAspect <= 0f) return false
-        val heightWidth = (panel.height / panel.width) / pageAspect
-        return heightWidth > config.maxPanelHeightWidth
-    }
-
-    private fun splitForCard(
-        panel: Panel,
-        bubbles: List<Panel>,
-        pageAspect: Float,
-        config: Config,
-        depth: Int,
-    ): List<Panel> {
-        if (depth >= config.maxSplitDepth) return listOf(panel)
-        if (!shouldSplitForCard(panel, pageAspect, config)) return listOf(panel)
-
-        val pieces = splitTopBottom(panel, bubbles, config)
-        if (pieces.size < 2) return listOf(panel)
-        // 切点退化到边缘时不再递归，避免无限拆出极薄条。
-        if (pieces.any { it.height >= panel.height * 0.95f }) return listOf(panel)
-        return pieces.flatMap { piece ->
-            splitForCard(piece, bubbles, pageAspect, config, depth + 1)
-        }
-    }
-
-    private fun splitTopBottom(
-        panel: Panel,
-        bubbles: List<Panel>,
-        config: Config,
-    ): List<Panel> {
-        val cut = cutPosition(
-            lowEdges = bubbles.filter { panel.containsCenterOf(it) }.map { it.top },
-            highEdges = bubbles.filter { panel.containsCenterOf(it) }.map { it.bottom },
-            start = panel.top,
-            end = panel.bottom,
-            config = config,
-        )
-        return listOf(
-            Panel(panel.left, panel.top, panel.right, cut),
-            Panel(panel.left, cut, panel.right, panel.bottom),
-        ).filter { it.isValid() }
-    }
-
-    private fun cutPosition(
-        lowEdges: List<Float>,
-        highEdges: List<Float>,
-        start: Float,
-        end: Float,
-        config: Config,
-    ): Float {
-        val span = end - start
-        if (span <= 0.0001f) return end
-        val center = start + span / 2f
-        val low = start + span * config.cutCentralMin
-        val high = start + span * config.cutCentralMax
-
-        if (lowEdges.size >= 2 && lowEdges.size == highEdges.size) {
-            val spans = lowEdges.indices
-                .map { lowEdges[it] to highEdges[it] }
-                .sortedBy { it.first }
-            var bestGap = 0f
-            var bestMid = center
-            var cursor = spans[0].second
-            for (index in 1 until spans.size) {
-                val (bubbleLow, bubbleHigh) = spans[index]
-                val gap = bubbleLow - cursor
-                if (gap > bestGap) {
-                    bestGap = gap
-                    bestMid = (cursor + bubbleLow) / 2f
-                }
-                cursor = maxOf(cursor, bubbleHigh)
-            }
-            if (bestGap > 0f && bestMid in low..high) return bestMid
-        }
-
-        return center.coerceIn(low, high)
-    }
 }

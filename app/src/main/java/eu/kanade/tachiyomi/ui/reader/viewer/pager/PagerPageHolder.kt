@@ -14,6 +14,7 @@ import eu.kanade.tachiyomi.ui.reader.model.InsertPage
 import eu.kanade.tachiyomi.ui.reader.model.ReaderPage
 import eu.kanade.tachiyomi.ui.reader.panel.PanelCardImageLoader
 import eu.kanade.tachiyomi.ui.reader.panel.PanelPage
+import eu.kanade.tachiyomi.ui.reader.panel.PanelRepository
 import eu.kanade.tachiyomi.ui.reader.setting.ReaderPreferences
 import eu.kanade.tachiyomi.ui.reader.viewer.ReaderPageImageView
 import eu.kanade.tachiyomi.ui.reader.viewer.ReaderProgressIndicator
@@ -166,8 +167,10 @@ class PagerPageHolder(
     private var panelCardBitmap: Bitmap? = null
     private var panelCardBitmapOwned = false
     private var panelCardJob: Job? = null
+    private var lastPanelKey: PanelRepository.Key? = null
 
     init {
+        onPanelCardExit = { exitPanelCard() }
         // Komiho 诊断：记录 holder 实例身份 —— 用于判断「同一页被增强两次」是
         // 两个 holder 实例各算一次，还是同一个 holder 被调了两次 setImage。
         eu.kanade.tachiyomi.diagnostic.DiagLog.d(
@@ -356,6 +359,7 @@ class PagerPageHolder(
             // 此时宁可让 spread 路径在“跨中缝/半页”时退整页，也不要用单页坐标套跨页图。
             forceSingle = !lastPreparedPairComplete && extraPage?.stream == null,
         )
+        lastPanelKey = key
         viewer.panelRepository.cached(key)?.let {
             panelPage = it
             if (panelSlot > 0) {
@@ -426,6 +430,15 @@ class PagerPageHolder(
         }
     }
 
+    /** 分镜卡片“整页”按钮：退出卡片，回到整页预览并重新显示分镜框。 */
+    private fun exitPanelCard() {
+        if (panelSlot == 0) return
+        viewer.suppressPanelCardExitTap()
+        pendingPanelFocus = false
+        panelSlot = 0
+        applyPanelSlot()
+    }
+
     private fun applyPanelSlot() {
         val result = panelPage ?: return
         if (panelSlot == 0 || panelSlot > result.panels.size) {
@@ -467,6 +480,7 @@ class PagerPageHolder(
             panel = panel,
             index = panelSlot,
             total = result.panels.size,
+            doubleTapZoom = viewer.config.pagedDoubleTapZoom,
         )
         ensurePanelCardBitmap()
     }
@@ -478,10 +492,12 @@ class PagerPageHolder(
         if (panelCardJob?.isActive == true) return
         panelCardJob = viewer.scope.launch {
             val loaded = withIOContext {
+                val sharedBitmap = lastPanelKey?.let { viewer.panelRepository.takePreviewBitmap(it) }
                 PanelCardImageLoader.load(
                     prepared = prepared,
                     cropBorders = viewer.config.imageCropBorders,
                     cropBordersAggressive = viewer.config.imageCropBordersAggressive,
+                    sharedBitmap = sharedBitmap,
                 )
             }
             if (loaded == null) return@launch

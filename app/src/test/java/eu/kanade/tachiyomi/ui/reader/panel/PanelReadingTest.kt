@@ -147,7 +147,7 @@ class PanelReadingTest {
     }
 
     @Test
-    fun `planner splits a tall panel for width fill card`() {
+    fun `planner keeps a tall vertical panel intact`() {
         val tall = Panel(0.20f, 0.02f, 0.70f, 0.98f)
 
         val planned = PanelPlanner.plan(
@@ -157,9 +157,7 @@ class PanelReadingTest {
             pageHeight = 1800,
         )
 
-        assertTrue(planned.size >= 2)
-        assertTrue(planned.first().top <= 0.02f + 0.0001f)
-        assertTrue(planned.last().bottom >= 0.98f - 0.0001f)
+        assertEquals(listOf(tall), planned)
     }
 
     @Test

@@ -52,6 +52,12 @@ class PanelRepository(private val context: Context) {
     private val cache = LruCache<Key, PanelPage>(CACHE_SIZE)
     /** 无分镜/不可靠结果的短时负缓存，避免同一页反复跑 TFLite。 */
     private val unusableCache = LruCache<Key, Long>(CACHE_SIZE)
+    /**
+     * 检测预览位图的小容量缓存：卡片优先取同一张位图，避免检测与卡片各解一次。
+     * 只保存由 PanelRepository 自己解码的位图（prepared.decodedBitmap 由 prepared 持有）；
+     * 卡片取走即转移所有权，未取走的由 LRU 淘汰/clear 时回收。
+     */
+    private val previewBitmaps = LinkedHashMap<Key, Bitmap>(4, 0.75f, true)
     private val inFlight = LinkedHashMap<Key, InFlight>()
     private val generation = AtomicInteger(0)
 
@@ -73,6 +79,30 @@ class PanelRepository(private val context: Context) {
             unusableCache.remove(key)
             null
         }
+    }
+
+    /**
+     * 卡片取走检测时解码的预览位图（所有权转移）；已取走/已淘汰返回 null，由卡片按同参解码兜底。
+     */
+    fun takePreviewBitmap(key: Key): Bitmap? = synchronized(lock) {
+        previewBitmaps.remove(key)?.takeIf { !it.isRecycled }
+    }
+
+    private fun storePreviewBitmapLocked(key: Key, bitmap: Bitmap) {
+        previewBitmaps.remove(key)?.let { runCatching { it.recycle() } }
+        previewBitmaps[key] = bitmap
+        while (previewBitmaps.size > PREVIEW_BITMAP_CACHE_SIZE) {
+            val eldest = previewBitmaps.entries.iterator()
+            if (!eldest.hasNext()) break
+            val entry = eldest.next()
+            eldest.remove()
+            runCatching { entry.value.recycle() }
+        }
+    }
+
+    private fun clearPreviewBitmapsLocked() {
+        previewBitmaps.values.forEach { runCatching { it.recycle() } }
+        previewBitmaps.clear()
     }
 
     fun request(
@@ -113,6 +143,8 @@ class PanelRepository(private val context: Context) {
             val deferred = scope.async(start = CoroutineStart.LAZY) {
                 val result = try {
                     detect(
+                        key = key,
+                        requestGeneration = requestGeneration,
                         prepared = prepared,
                         rightToLeft = key.rightToLeft,
                         spread = key.spread,
@@ -152,6 +184,8 @@ class PanelRepository(private val context: Context) {
     }
 
     private suspend fun detect(
+        key: Key,
+        requestGeneration: Int,
         prepared: PagerPreparedPage,
         rightToLeft: Boolean,
         spread: Boolean,
@@ -171,10 +205,22 @@ class PanelRepository(private val context: Context) {
             return@withLock PanelPage.fullPage()
         }
 
+        val owned = bitmap !== prepared.decodedBitmap
+        var stored = false
         try {
-            activeDetector.detect(bitmap, rightToLeft, spread, invertDoublePages, orderingMode)
+            val page = activeDetector.detect(bitmap, rightToLeft, spread, invertDoublePages, orderingMode)
+            // 检测完成后再入缓存，避免 clear() 在推理期间回收同一张位图。
+            if (owned) {
+                synchronized(lock) {
+                    if (generation.get() == requestGeneration) {
+                        storePreviewBitmapLocked(key, bitmap)
+                        stored = true
+                    }
+                }
+            }
+            page
         } finally {
-            if (bitmap !== prepared.decodedBitmap) {
+            if (owned && !stored) {
                 runCatching { bitmap.recycle() }
             }
         }
@@ -238,6 +284,7 @@ class PanelRepository(private val context: Context) {
             generation.incrementAndGet()
             cache.evictAll()
             unusableCache.evictAll()
+            clearPreviewBitmapsLocked()
             // 章节结构变化后旧 Key 不再代表当前可见页，释放它对 ReaderPage 的强引用。
             visibleKey = null
         }
@@ -252,6 +299,7 @@ class PanelRepository(private val context: Context) {
             inFlight.clear()
             cache.evictAll()
             unusableCache.evictAll()
+            clearPreviewBitmapsLocked()
             values
         }
         pending.forEach { it.cancel() }
@@ -265,6 +313,7 @@ class PanelRepository(private val context: Context) {
             detector = null
             cache.evictAll()
             unusableCache.evictAll()
+            clearPreviewBitmapsLocked()
             val values = inFlight.values.map { it.deferred }
             inFlight.clear()
             current to values
@@ -283,9 +332,10 @@ class PanelRepository(private val context: Context) {
     companion object {
         private const val TAG = "KomihoPanel"
         private const val CACHE_SIZE = 16
+        private const val PREVIEW_BITMAP_CACHE_SIZE = 2
         private const val MAX_IN_FLIGHT = 3
         private const val MAX_DETECTOR_LOAD_ATTEMPTS = 2
-        private const val PREVIEW_MAX_EDGE = 1280
+        private const val PREVIEW_MAX_EDGE = PANEL_IMAGE_MAX_EDGE
         private const val NEGATIVE_CACHE_MS = 3_000L
         private const val MODEL_VERSION = 1
     }

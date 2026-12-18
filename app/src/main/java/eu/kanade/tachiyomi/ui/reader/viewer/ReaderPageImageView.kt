@@ -200,10 +200,21 @@ open class ReaderPageImageView @JvmOverloads constructor(
     }
 
     /** Komiho: B 方案分镜卡片浮层。底图保持静止，卡片内展示当前面板。 */
-    fun showPanelCard(bitmap: Bitmap?, panel: Panel, index: Int, total: Int) {
+    fun showPanelCard(
+        bitmap: Bitmap?,
+        panel: Panel,
+        index: Int,
+        total: Int,
+        doubleTapZoom: Boolean,
+    ) {
+        panelCardOverlay.doubleTapZoomEnabled = doubleTapZoom
+        panelCardOverlay.onExitPanel = onPanelCardExit
         panelCardOverlay.show(bitmap, panel, index, total)
         panelCardOverlay.bringToFront()
     }
+
+    /** 分镜卡片内点击“整页”回到整页预览；由 PagerPageHolder 注入。 */
+    var onPanelCardExit: (() -> Unit)? = null
 
     fun hidePanelCard() {
         panelCardOverlay.hide()
