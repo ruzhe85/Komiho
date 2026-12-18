@@ -44,7 +44,7 @@ internal class PanelCardOverlayView(context: Context) : View(context) {
         style = Paint.Style.FILL
     }
     private val exitIconPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color(235, 235, 235)
+        color = Color.rgb(235, 235, 235)
         style = Paint.Style.STROKE
         strokeWidth = 2f * density
         strokeCap = Paint.Cap.ROUND
