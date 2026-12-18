@@ -3,6 +3,7 @@
 import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.Color
 import android.view.LayoutInflater
 import androidx.core.view.isVisible
 import eu.kanade.presentation.util.formattedMessage
@@ -173,6 +174,16 @@ class PagerPageHolder(
 
     init {
         onPanelCardExit = { exitPanelCard() }
+        panelCardBackgroundColor = {
+            val theme = Injekt.get<ReaderPreferences>().readerTheme.get()
+            // 纸化档位先铺白，随后 ReaderPageImageView.dispatchDraw 的 PaperPageTexture
+            // 会把纸纹乘上去（均值=纸色），与阅读器纸纹衬底一致；直接铺纸色会被二次压暗。
+            if (ReaderPreferences.ReaderTheme.paperStyleOf(theme) != null) {
+                Color.WHITE
+            } else {
+                viewer.config.pageCanvasColor
+            }
+        }
         onPanelCardProgressChanged = { current, total ->
             // 离屏 holder detach/hide 不能把当前可见页的分镜进度清掉。
             if (total > 0 || viewer.isCurrentItem(item)) {

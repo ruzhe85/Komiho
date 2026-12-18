@@ -21,7 +21,7 @@ import kotlin.math.max
  *
  * 底图整页隐藏，当前分镜按“宽度铺满屏幕”显示；双击在“分镜窗适配”和
  * “图片实际 1:1（位图像素 = 屏幕像素）”之间切换，1:1 超出屏幕时支持拖动查看。
- * 点击翻格仍由 Pager 处理；右下角“整页”可退出分镜回到整页预览。
+ * 点击翻格仍由 Pager 处理；右上角 × 可退出分镜回到整页预览。
  */
 internal class PanelCardOverlayView(context: Context) : View(context) {
 
@@ -46,7 +46,7 @@ internal class PanelCardOverlayView(context: Context) : View(context) {
     private val exitIconPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.rgb(235, 235, 235)
         style = Paint.Style.STROKE
-        strokeWidth = 2f * density
+        strokeWidth = 1.8f * density
         strokeCap = Paint.Cap.ROUND
     }
 
@@ -64,6 +64,10 @@ internal class PanelCardOverlayView(context: Context) : View(context) {
     private var lastX = 0f
     private var lastY = 0f
     private var exitPressed = false
+
+    /** 跟随阅读器主题：纯色用主题底色；纸化铺白底，再由 PaperPageTexture 叠加纸纹。 */
+    var backgroundColorProvider: (() -> Int)? = null
+    private var backgroundColor = Color.BLACK
 
     /** 跟随阅读器“双击缩放”开关；关闭时单击立即翻格，不做双击 1:1 切换。 */
     var doubleTapZoomEnabled: Boolean = true
@@ -120,6 +124,7 @@ internal class PanelCardOverlayView(context: Context) : View(context) {
         super.onDraw(canvas)
         if (width <= 0 || height <= 0) return
 
+        backgroundPaint.color = backgroundColorProvider?.invoke() ?: backgroundColor
         canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), backgroundPaint)
 
         val stage = stageRect()
@@ -152,15 +157,15 @@ internal class PanelCardOverlayView(context: Context) : View(context) {
         val rect = exitButtonRect()
         exitBgPaint.color = Color.argb(if (exitPressed) 170 else 105, 255, 255, 255)
         canvas.drawRoundRect(rect, 6f * density, 6f * density, exitBgPaint)
-        val inset = 8f * density
+        val inset = 7f * density
         canvas.drawLine(rect.left + inset, rect.top + inset, rect.right - inset, rect.bottom - inset, exitIconPaint)
         canvas.drawLine(rect.right - inset, rect.top + inset, rect.left + inset, rect.bottom - inset, exitIconPaint)
     }
 
     private fun exitButtonRect(): RectF {
-        val size = 28f * density
-        val right = width - 10f * density
-        val top = 10f * density
+        val size = 24f * density
+        val right = width - 14f * density
+        val top = 20f * density
         return RectF(right - size, top, right, top + size)
     }
 

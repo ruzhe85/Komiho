@@ -482,7 +482,7 @@ class PagerConfig(
     fun themeToColor(theme: Int) {
         pageCanvasColor = when (theme) {
             1 -> Color.BLACK
-            2 -> 0x202125
+            2 -> Color.rgb(0x20, 0x21, 0x25)
             else -> Color.WHITE
         }
     }
