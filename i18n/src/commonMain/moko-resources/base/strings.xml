@@ -525,7 +525,7 @@
     <string name="pref_panel_preview">Preview panels on new page</string>
     <string name="pref_panel_preview_summary">Show all panel boxes on a new page before entering panels. Turn off to start directly in the first panel.</string>
     <string name="panel_ordering_auto">Auto</string>
-    <string name="panel_ordering_row">Paged (rows)</string>
+    <string name="panel_ordering_row">Rows / horizontal</string>
     <string name="panel_ordering_column">4-koma / columns</string>
     <string name="panel_card_exit">Full page</string>
     <string name="pref_landscape_zoom">Automatically zoom into two-page spreads</string>

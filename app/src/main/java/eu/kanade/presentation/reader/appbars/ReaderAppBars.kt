@@ -106,6 +106,8 @@ fun ReaderAppBars(
     onClickChapterList: () -> Unit,
     onClickPageLayout: () -> Unit,
     onClickShiftPage: () -> Unit,
+    panelReadingEnabled: Boolean = false,
+    onTogglePanelReading: () -> Unit = {},
     // SY <--
     // Komiho: E-Ink 下工具栏改为不透明纯色 + 1px 描边（见下方背景取色）。
     einkMode: Boolean = false,
@@ -284,6 +286,8 @@ fun ReaderAppBars(
                     onClickShare = onShare,
                     onClickPageLayout = onClickPageLayout,
                     onClickShiftPage = onClickShiftPage,
+                    panelReadingEnabled = panelReadingEnabled,
+                    onTogglePanelReading = onTogglePanelReading,
                     // SY <--
                 )
             }

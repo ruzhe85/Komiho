@@ -3,10 +3,12 @@ package eu.kanade.presentation.reader.appbars
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ViewQuilt
 import androidx.compose.material.icons.outlined.FormatListNumbered
 import androidx.compose.material.icons.outlined.Public
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Share
+import androidx.compose.material.icons.outlined.ViewQuilt
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.runtime.Composable
@@ -44,6 +46,8 @@ fun ReaderBottomBar(
     onClickShare: (() -> Unit)?,
     onClickPageLayout: () -> Unit,
     onClickShiftPage: () -> Unit,
+    panelReadingEnabled: Boolean = false,
+    onTogglePanelReading: () -> Unit = {},
     // SY <--
     modifier: Modifier = Modifier,
 ) {
@@ -133,6 +137,18 @@ fun ReaderBottomBar(
                 Icon(
                     painter = painterResource(R.drawable.ic_book_open_variant_24dp),
                     contentDescription = stringResource(SYMR.strings.page_layout),
+                )
+            }
+        }
+
+        if (
+            ReaderBottomButton.PanelReading.isIn(enabledButtons) &&
+            ReadingMode.isPagerType(currentReadingMode.flagValue)
+        ) {
+            IconButton(onClick = onTogglePanelReading) {
+                Icon(
+                    imageVector = if (panelReadingEnabled) Icons.Filled.ViewQuilt else Icons.Outlined.ViewQuilt,
+                    contentDescription = stringResource(MR.strings.pref_panel_reading),
                 )
             }
         }

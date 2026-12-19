@@ -589,6 +589,19 @@ class ReaderPreferences(
 
     val readerBottomButtons: Preference<Set<String>> = preferenceStore.getStringSet("reader_bottom_buttons", ReaderBottomButton.BUTTONS_DEFAULTS)
 
+    private val panelReadingButtonAdded: Preference<Boolean> = preferenceStore.getBoolean("pref_panel_reading_button_added", false)
+
+    init {
+        // 老版本已保存的自定义底部按钮集合不会自动包含新按钮；一次性补入，之后用户仍可自行关闭。
+        if (!panelReadingButtonAdded.get()) {
+            val current = readerBottomButtons.get()
+            if (ReaderBottomButton.PanelReading.value !in current) {
+                readerBottomButtons.set(current + ReaderBottomButton.PanelReading.value)
+            }
+            panelReadingButtonAdded.set(true)
+        }
+    }
+
     val pageLayout: Preference<Int> = preferenceStore.getInt("page_layout", PagerConfig.PageLayout.AUTOMATIC)
 
     /**

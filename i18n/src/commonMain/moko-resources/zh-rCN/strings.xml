@@ -685,7 +685,7 @@
     <string name="pref_panel_preview">新页分镜预览</string>
     <string name="pref_panel_preview_summary">进入新页时先显示整页分镜框，点击后再逐格进入；关闭后直接进入第一个分镜。</string>
     <string name="panel_ordering_auto">自动</string>
-    <string name="panel_ordering_row">普通页漫（逐行）</string>
+    <string name="panel_ordering_row">逐行/横向</string>
     <string name="panel_ordering_column">四格 / 竖列</string>
     <string name="panel_card_exit">整页</string>
     <string name="pref_update_only_started">跳过尚未开始阅读的作品</string>

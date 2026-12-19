@@ -1009,6 +1009,7 @@ class ReaderActivity : BaseActivity() {
             readerPreferences.readerBottomButtons.changes()
         }.collectAsState(emptySet())
         val dualPageSplitPaged by readerPreferences.dualPageSplitPaged.collectAsState()
+        val panelReadingEnabled by readerPreferences.panelReading.collectAsState()
         // SY <--
 
         val verticalNavigatorModes by readerPreferences.verticalNavigator.collectAsState()
@@ -1192,6 +1193,13 @@ class ReaderActivity : BaseActivity() {
                 }
             },
             onClickShiftPage = ::shiftDoublePages,
+            panelReadingEnabled = panelReadingEnabled,
+            onTogglePanelReading = {
+                val enabled = !readerPreferences.panelReading.get()
+                readerPreferences.panelReading.set(enabled)
+                menuToggleToast?.cancel()
+                menuToggleToast = toast(if (enabled) MR.strings.on else MR.strings.off)
+            },
             // SY <--
             // Komiho: E-Ink 下工具栏/进度条改不透明纯色 + 描边。
             einkMode = einkMode,
