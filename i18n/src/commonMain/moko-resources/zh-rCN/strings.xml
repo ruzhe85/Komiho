@@ -4,6 +4,7 @@
     <string name="categories">分类</string>
     <string name="manga">书架中的作品</string>
     <string name="chapters">章节</string>
+    <string name="folders">文件夹</string>
     <string name="history">历史</string>
     <string name="label_settings">设置</string>
     <string name="label_download_queue">下载队列</string>

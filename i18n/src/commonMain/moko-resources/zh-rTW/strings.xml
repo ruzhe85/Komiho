@@ -3,6 +3,7 @@
     <string name="categories">類別</string>
     <string name="manga">藏書</string>
     <string name="chapters">章節</string>
+    <string name="folders">資料夾</string>
     <string name="history">記錄</string>
     <string name="label_settings">設定</string>
     <string name="label_download_queue">下載佇列</string>

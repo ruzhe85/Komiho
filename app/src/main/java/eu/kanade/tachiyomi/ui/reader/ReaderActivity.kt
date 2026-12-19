@@ -97,6 +97,7 @@ import app.mihonsy.komga.ui.KomgaMainActivity
 import eu.kanade.tachiyomi.ui.reader.ReaderViewModel.SetAsCoverResult.AddToLibraryFirst
 import eu.kanade.tachiyomi.ui.reader.ReaderViewModel.SetAsCoverResult.Error
 import eu.kanade.tachiyomi.ui.reader.ReaderViewModel.SetAsCoverResult.Success
+import eu.kanade.tachiyomi.ui.reader.loader.ArchiveFolder
 import eu.kanade.tachiyomi.ui.reader.loader.HttpPageLoader
 import eu.kanade.tachiyomi.ui.reader.model.ReaderChapter
 import eu.kanade.tachiyomi.ui.reader.model.ReaderPage
@@ -490,9 +491,16 @@ class ReaderActivity : BaseActivity() {
                     ReaderPreferences.PageNumberPosition.RIGHT -> AbsoluteAlignment.BottomRight
                     else -> Alignment.BottomCenter
                 }
+                val currentFolder = currentArchiveFolder(state)
+                val displayCurrentPage = if (currentFolder != null) {
+                    (state.currentPage - currentFolder.pageIndex).coerceIn(1, currentFolder.pageCount)
+                } else {
+                    state.currentPage
+                }
+                val displayTotalPages = currentFolder?.pageCount ?: state.totalPages
                 ReaderPageIndicator(
-                    currentPage = state.currentPage,
-                    totalPages = state.totalPages,
+                    currentPage = displayCurrentPage,
+                    totalPages = displayTotalPages,
                     panelCurrent = state.panelProgress?.current ?: 0,
                     panelTotal = state.panelProgress?.total ?: 0,
                     modifier = Modifier
@@ -722,6 +730,11 @@ class ReaderActivity : BaseActivity() {
                     onDismissRequest = onDismissRequest,
                     screenModel = settingsScreenModel,
                     chapters = chapters,
+                    archiveFolders = state.currentChapter?.archiveFolders.orEmpty(),
+                    onClickArchiveFolder = { folder ->
+                        moveToPageIndex(folder.pageIndex)
+                        onDismissRequest()
+                    },
                     onClickChapter = {
                         viewModel.loadNewChapterFromDialog(it)
                         onDismissRequest()
@@ -1005,6 +1018,15 @@ class ReaderActivity : BaseActivity() {
         val verticalNavigatorOnLeft by readerPreferences.verticalNavigatorOnLeft.collectAsState()
         val verticalNavigatorHeight by readerPreferences.verticalNavigatorHeight.collectAsState()
 
+        val currentFolder = currentArchiveFolder(state)
+        val folderPageOffset = currentFolder?.pageIndex ?: 0
+        val displayCurrentPage = if (currentFolder != null) {
+            (state.currentPage - currentFolder.pageIndex).coerceIn(1, currentFolder.pageCount)
+        } else {
+            state.currentPage
+        }
+        val displayTotalPages = currentFolder?.pageCount ?: state.totalPages
+
         // SY --> Komiho: 进度气泡缩略图——Komga 远程走 MangaCover（服务端预生成 300px，零本地解码）；
         // 本地 / SMB / WebDAV / 远程 HttpSource 复用章节 PageLoader 加载页原图作为缩图（ReaderPageThumbnailFetcher）。
         // 开关控制整体开关；数量按屏幕方向固定：横屏 4 张、竖屏 3 张。client 在 remember 内只建一次。
@@ -1017,6 +1039,7 @@ class ReaderActivity : BaseActivity() {
             state.currentChapter?.pageLoader,
             state.currentChapter?.pages,
             bubbleEnabled,
+            folderPageOffset,
         ) {
             if (!bubbleEnabled) {
                 null
@@ -1030,7 +1053,7 @@ class ReaderActivity : BaseActivity() {
                             mangaId = 0L,
                             sourceId = KomgaSource.ID,
                             isMangaFavorite = false,
-                            ogUrl = client.pageThumbnailUrl(bookId, page + 1),
+                            ogUrl = client.pageThumbnailUrl(bookId, page + folderPageOffset + 1),
                             lastModified = 0L,
                         )
                     }
@@ -1045,11 +1068,12 @@ class ReaderActivity : BaseActivity() {
                 if (pageLoader != null && pages != null) {
                     val chKey = state.currentChapter?.chapter?.url ?: "local"
                     val model: (Int) -> Any? = { page: Int ->
-                        if (page in pages.indices) {
+                        val actualPage = page + folderPageOffset
+                        if (actualPage in pages.indices) {
                             ReaderPageThumbnailRequest(
-                                key = "$chKey#$page",
+                                key = "$chKey#$actualPage",
                                 pageLoader = pageLoader,
-                                readerPage = pages[page],
+                                readerPage = pages[actualPage],
                             )
                         } else {
                             null
@@ -1095,14 +1119,21 @@ class ReaderActivity : BaseActivity() {
             },
             verticalNavigatorHeight = verticalNavigatorHeight / 100f,
             onNextChapter = ::loadNextChapter,
-            enabledNext = state.viewerChapters?.nextChapter != null,
+            enabledNext = state.viewerChapters?.nextChapter != null ||
+                adjacentArchiveFolder(state, forward = true) != null,
             onPreviousChapter = ::loadPreviousChapter,
-            enabledPrevious = state.viewerChapters?.prevChapter != null,
-            currentPage = state.currentPage,
-            totalPages = state.totalPages,
-            onPageIndexChange = {
+            enabledPrevious = state.viewerChapters?.prevChapter != null ||
+                adjacentArchiveFolder(state, forward = false) != null,
+            currentPage = displayCurrentPage,
+            totalPages = displayTotalPages,
+            onPageIndexChange = { localIndex ->
                 isScrollingThroughPages = true
-                moveToPageIndex(it)
+                val globalIndex = if (currentFolder != null) {
+                    currentFolder.pageIndex + localIndex.coerceIn(0, currentFolder.pageCount - 1)
+                } else {
+                    localIndex
+                }
+                moveToPageIndex(globalIndex)
             },
             onPageIndexChangeFinished = {
                 isScrollingThroughPages = false
@@ -1591,6 +1622,41 @@ class ReaderActivity : BaseActivity() {
     }
 
     /**
+     * 当前页所属的归档图片文件夹；只有多文件夹归档才返回，用于把进度/上一个下一个限定在文件夹内。
+     */
+    private fun archiveFolderOf(chapter: ReaderChapter?, pageIndex: Int): ArchiveFolder? {
+        if (pageIndex < 0) return null
+        val folders = chapter?.archiveFolders ?: return null
+        if (folders.size <= 1) return null
+        return folders.firstOrNull { pageIndex >= it.pageIndex && pageIndex < it.pageIndex + it.pageCount }
+    }
+
+    private fun currentArchiveFolder(state: ReaderViewModel.State): ArchiveFolder? =
+        archiveFolderOf(state.currentChapter, state.currentPage - 1)
+
+    private fun adjacentArchiveFolder(state: ReaderViewModel.State, forward: Boolean): ArchiveFolder? {
+        val folders = state.currentChapter?.archiveFolders ?: return null
+        if (folders.size <= 1) return null
+        val pageIndex = state.currentPage - 1
+        if (pageIndex < 0) return null
+        val currentIndex = folders.indexOfFirst { pageIndex in it.pageIndex until it.pageIndex + it.pageCount }
+            .takeIf { it >= 0 }
+            ?: folders.indexOfLast { it.pageIndex <= pageIndex }
+        val targetIndex = when {
+            currentIndex >= 0 -> currentIndex + if (forward) 1 else -1
+            forward -> 0
+            else -> -1
+        }
+        return folders.getOrNull(targetIndex)
+    }
+
+    private fun moveToAdjacentArchiveFolder(forward: Boolean): Boolean {
+        val target = adjacentArchiveFolder(viewModel.state.value, forward) ?: return false
+        moveToPageIndex(target.pageIndex)
+        return true
+    }
+
+    /**
      * Moves the viewer to the given page [index]. It does nothing if the viewer is null or the
      * page is not found.
      */
@@ -1606,6 +1672,8 @@ class ReaderActivity : BaseActivity() {
      * should be automatically shown.
      */
     private fun loadNextChapter() {
+        // 归档多文件夹：先跳下一个文件夹，最后一个文件夹才继续走下一章节/文件。
+        if (moveToAdjacentArchiveFolder(forward = true)) return
         lifecycleScope.launch {
             viewModel.loadNextChapter()
             moveToPageIndex(0)
@@ -1617,6 +1685,7 @@ class ReaderActivity : BaseActivity() {
      * should be automatically shown.
      */
     private fun loadPreviousChapter() {
+        if (moveToAdjacentArchiveFolder(forward = false)) return
         lifecycleScope.launch {
             viewModel.loadPreviousChapter()
             moveToPageIndex(0)
@@ -1630,17 +1699,20 @@ class ReaderActivity : BaseActivity() {
     @SuppressLint("SetTextI18n")
     fun onPageSelected(page: ReaderPage, hasExtraPage: Boolean = false) {
         // SY -->
+        // 多文件夹归档：章节/进度/页码按当前文件夹计数，底层仍保存全局页索引。
+        val folderOffset = archiveFolderOf(page.chapter, page.index)?.pageIndex ?: 0
+        val pageNumber = page.number - folderOffset
         val currentPageText = if (hasExtraPage) {
             val invertDoublePage = (viewModel.state.value.viewer as? PagerViewer)?.config?.invertDoublePages ?: false
             if ((resources.configuration.layoutDirection == View.LAYOUT_DIRECTION_LTR) xor
                 invertDoublePage
             ) {
-                "${page.number}-${page.number + 1}"
+                "$pageNumber-${pageNumber + 1}"
             } else {
-                "${page.number + 1}-${page.number}"
+                "${pageNumber + 1}-$pageNumber"
             }
         } else {
-            "${page.number}"
+            "$pageNumber"
         }
         viewModel.onPageSelected(page, currentPageText, hasExtraPage)
         // SY <--
