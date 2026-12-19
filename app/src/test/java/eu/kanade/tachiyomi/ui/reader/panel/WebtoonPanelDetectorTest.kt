@@ -41,8 +41,8 @@ class WebtoonPanelDetectorTest {
 
     @Test
     fun `white band split across page boundary splits panels`() {
-        val p0 = profile(0, listOf(0..89)) // trailing 10
-        val p1 = profile(1, listOf(20..99)) // leading 20
+        val p0 = profile(0, listOf(0..69)) // trailing 30
+        val p1 = profile(1, listOf(20..99)) // leading 20; 50 >= 24 * 2
         val panels = WebtoonPanelDetector.detect(listOf(p0, p1))
         assertEquals(2, panels.size)
         assertEquals(0, panels[0].startPageIndex)
@@ -52,10 +52,30 @@ class WebtoonPanelDetectorTest {
     @Test
     fun `small white edges across page boundary still merge`() {
         val p0 = profile(0, listOf(0..89)) // trailing 10
-        val p1 = profile(1, listOf(10..99)) // leading 10
+        val p1 = profile(1, listOf(20..99)) // leading 20; 30 < 24 * 2
         val panels = WebtoonPanelDetector.detect(listOf(p0, p1))
         assertEquals(1, panels.size)
         assertEquals(2, panels.single().slices.size)
+    }
+
+    @Test
+    fun `panel keeps white padding at top and bottom`() {
+        val p = profile(0, listOf(20..79))
+        val slice = WebtoonPanelDetector.detect(listOf(p)).single().slices.single()
+        assertEquals(0.1f, slice.top, 0.001f)
+        assertEquals(0.9f, slice.bottom, 0.001f)
+    }
+
+    @Test
+    fun `cross page panel pads only outer edges`() {
+        val p0 = profile(0, listOf(10..99))
+        val p1 = profile(1, listOf(0..89))
+        val slices = WebtoonPanelDetector.detect(listOf(p0, p1)).single().slices
+        assertEquals(2, slices.size)
+        assertEquals(0f, slices[0].top, 0.001f)
+        assertEquals(1f, slices[0].bottom, 0.001f)
+        assertEquals(0f, slices[1].top, 0.001f)
+        assertEquals(1f, slices[1].bottom, 0.001f)
     }
 
     @Test

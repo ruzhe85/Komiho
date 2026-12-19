@@ -41,8 +41,12 @@ object WebtoonPanelDetector {
     const val MIN_GAP_PX = 24
 
     private const val MIN_PANEL_PX = 6
+    /** 面板边缘保留的白色像素（预览图尺度），避免裁得太贴边。 */
+    private const val PANEL_PADDING_PX = 10
     /** 跨页分镜最多合并页数；避免整章没有白色间隔时把所有页合成一个超大分镜。 */
-    private const val MAX_CROSS_PAGE_SLICES = 2
+    private const val MAX_CROSS_PAGE_SLICES = 8
+    /** 页缝处允许的白色余量是内部间隔的 2 倍：切图自带的页边白不应把连续分镜切开。 */
+    private const val CROSS_PAGE_GAP_FACTOR = 2
     private const val WHITE_CHANNEL = 240
     private const val WHITE_ROW_RATIO = 0.985f
 
@@ -168,7 +172,7 @@ object WebtoonPanelDetector {
                     previousPanel != null &&
                     previousPanel!!.size < MAX_CROSS_PAGE_SLICES &&
                     previousPageIndex == profile.pageIndex - 1 &&
-                    previousTrailingWhite + profile.leadingWhiteRows < minGapPx
+                    previousTrailingWhite + profile.leadingWhiteRows < minGapPx * CROSS_PAGE_GAP_FACTOR
                 if (canMerge) {
                     previousPanel!!.add(slice)
                 } else {
@@ -180,6 +184,32 @@ object WebtoonPanelDetector {
             previousTrailingWhite = profile.trailingWhiteRows
             previousPageIndex = profile.pageIndex
         }
-        return result.map { WebtoonPanel(it) }
+        val profileByPage = ordered.associateBy { it.pageIndex }
+        return result.map { raw -> padPanel(raw, profileByPage) }
+    }
+
+    /** 只在分镜整体最上/最下保留白色边缘；跨页拼接缝不插白边。 */
+    private fun padPanel(
+        raw: List<WebtoonPanelSlice>,
+        profiles: Map<Int, PageProfile>,
+    ): WebtoonPanel {
+        val slices = raw.toMutableList()
+        val first = slices.first()
+        profiles[first.pageIndex]?.takeIf { it.height > 0 }?.let { profile ->
+            val topPx = first.top * profile.height
+            val pad = minOf(PANEL_PADDING_PX.toFloat(), topPx)
+            slices[0] = first.copy(top = ((topPx - pad) / profile.height).coerceIn(0f, first.bottom))
+        }
+        val lastIndex = slices.lastIndex
+        val last = slices[lastIndex]
+        profiles[last.pageIndex]?.takeIf { it.height > 0 }?.let { profile ->
+            val bottomPx = last.bottom * profile.height
+            val room = profile.height - bottomPx
+            val pad = minOf(PANEL_PADDING_PX.toFloat(), room.coerceAtLeast(0f))
+            slices[lastIndex] = last.copy(
+                bottom = ((bottomPx + pad) / profile.height).coerceIn(last.top, 1f),
+            )
+        }
+        return WebtoonPanel(slices)
     }
 }

@@ -29,6 +29,7 @@ import coil3.asDrawable
 import coil3.dispose
 import coil3.imageLoader
 import coil3.request.CachePolicy
+import coil3.request.Disposable
 import coil3.request.ImageRequest
 import coil3.request.crossfade
 import coil3.size.Precision
@@ -89,6 +90,16 @@ open class ReaderPageImageView @JvmOverloads constructor(
     private var currentDisplayedBitmap: Bitmap? = null
 
     fun displayedBitmap(): Bitmap? = currentDisplayedBitmap?.takeIf { !it.isRecycled }
+
+    /** 正在进行的 Coil 增强/解码请求，可在进入分镜等场景取消，避免与分镜抢占 NPU。 */
+    private var coilRequestDisposable: Disposable? = null
+
+    fun cancelPendingCoilRequest(): Boolean {
+        val disposable = coilRequestDisposable ?: return false
+        coilRequestDisposable = null
+        disposable.dispose()
+        return true
+    }
     private val panelSelectionOverlay = PanelSelectionOverlayView(context)
     private val panelCardOverlay = PanelCardOverlayView(context)
 
@@ -482,6 +493,7 @@ open class ReaderPageImageView @JvmOverloads constructor(
     }
 
     fun recycle() {
+        cancelPendingCoilRequest()
         currentDisplayedBitmap = null
         pageView?.let {
             when (it) {
@@ -803,7 +815,7 @@ open class ReaderPageImageView @JvmOverloads constructor(
                     "KomihoPageShow",
                     "page=$pageIndex engine=coil type=$detectedType enhanced=${preferences.enhancementMode.get() != 0 && !this@ReaderPageImageView.skipEnhance}",
                 )
-                ImageRequest.Builder(context)
+                val request = ImageRequest.Builder(context)
                     .data(data)
                     .memoryCachePolicy(CachePolicy.DISABLED)
                     .diskCachePolicy(CachePolicy.DISABLED)
@@ -818,6 +830,7 @@ open class ReaderPageImageView @JvmOverloads constructor(
                     .pageIndex(this@ReaderPageImageView.pageIndex)
                     .target(
                         onSuccess = { result ->
+                            coilRequestDisposable = null
                             val image = result as BitmapImage
                             currentDisplayedBitmap = image.bitmap
                             setImage(ImageSource.bitmap(image.bitmap))
@@ -869,6 +882,7 @@ open class ReaderPageImageView @JvmOverloads constructor(
                     )
                     .listener(
                         onError = { _, _ ->
+                            coilRequestDisposable = null
                             onImageLoadError(null)
                             // Komiho (2026-10-13): 失败也要回执——否则 holder 的补算在飞标记
                             // 永远不释放，之后真需要补算时会被自己挡住。
@@ -886,7 +900,8 @@ open class ReaderPageImageView @JvmOverloads constructor(
                     .cropBordersAggressive(config.cropBordersAggressive)
                     .crossfade(false)
                     .build()
-                    .let(context.imageLoader::enqueue)
+                cancelPendingCoilRequest()
+                coilRequestDisposable = context.imageLoader.enqueue(request)
             }
             else -> {
                 throw IllegalArgumentException("Not implemented for class ${data::class.simpleName}")

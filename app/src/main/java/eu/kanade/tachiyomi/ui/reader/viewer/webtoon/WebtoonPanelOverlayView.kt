@@ -97,6 +97,15 @@ internal class WebtoonPanelOverlayView(context: Context) : View(context) {
         invalidate()
     }
 
+    /** 同一分镜内把原图替换为超分图时使用，保持当前滚动位置不跳到顶部。 */
+    fun updatePanel(newSlices: List<WebtoonPanelRenderSlice>) {
+        slices = newSlices
+        loading = false
+        scrollY = scrollY.coerceIn(0f, maxScroll())
+        visibility = VISIBLE
+        invalidate()
+    }
+
     fun hide() {
         slices = emptyList()
         loading = false
@@ -117,7 +126,12 @@ internal class WebtoonPanelOverlayView(context: Context) : View(context) {
             val baseline = height / 2f - (hintPaint.descent() + hintPaint.ascent()) / 2f
             canvas.drawText(text, width / 2f, baseline, hintPaint)
         } else {
-            var y = -scrollY
+            val totalHeight = contentHeight()
+            var y = if (totalHeight < height) {
+                (height - totalHeight) / 2f
+            } else {
+                -scrollY
+            }
             for (slice in slices) {
                 val bitmap = slice.bitmap
                 if (bitmap.isRecycled || bitmap.width <= 0 || bitmap.height <= 0) continue
@@ -160,9 +174,13 @@ internal class WebtoonPanelOverlayView(context: Context) : View(context) {
         var total = 0f
         for (slice in slices) {
             val bitmap = slice.bitmap
-            if (bitmap.isRecycled || bitmap.width <= 0) continue
-            val srcHeight = (slice.src.bottom - slice.src.top).coerceAtLeast(0f)
-            total += srcHeight * (width.toFloat() / bitmap.width)
+            if (bitmap.isRecycled || bitmap.width <= 0 || bitmap.height <= 0) continue
+            val srcWidth = slice.src.right.toInt().coerceIn(1, bitmap.width) -
+                slice.src.left.toInt().coerceIn(0, bitmap.width - 1)
+            val srcHeight = slice.src.bottom.toInt().coerceIn(1, bitmap.height) -
+                slice.src.top.toInt().coerceIn(0, bitmap.height - 1)
+            if (srcWidth <= 0 || srcHeight <= 0) continue
+            total += srcHeight * (width.toFloat() / srcWidth)
         }
         return total
     }

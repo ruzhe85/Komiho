@@ -124,6 +124,13 @@ class WebtoonAdapter(val viewer: WebtoonViewer) : RecyclerView.Adapter<RecyclerV
         }
     }
 
+    override fun onViewAttachedToWindow(holder: RecyclerView.ViewHolder) {
+        super.onViewAttachedToWindow(holder)
+        if (holder is WebtoonPageHolder && !viewer.isPanelModeActive) {
+            holder.refreshAfterPanelMode()
+        }
+    }
+
     /**
      * Recycles an existing view [holder] before adding it to the view pool.
      */

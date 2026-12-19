@@ -1,5 +1,6 @@
 package eu.kanade.tachiyomi.ui.reader.viewer.webtoon
 
+import android.content.res.Resources
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.PointF
@@ -20,6 +21,20 @@ import androidx.core.view.isVisible
 import androidx.recyclerview.widget.RecyclerView
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.WebtoonLayoutManager
+import coil3.BitmapImage
+import coil3.imageLoader
+import coil3.request.CachePolicy
+import coil3.request.ImageRequest
+import coil3.request.SuccessResult
+import coil3.request.crossfade
+import coil3.size.Precision
+import eu.kanade.domain.ui.UiPreferences
+import eu.kanade.tachiyomi.data.coil.cropBorders
+import eu.kanade.tachiyomi.data.coil.cropBordersAggressive
+import eu.kanade.tachiyomi.data.coil.customDecoder
+import eu.kanade.tachiyomi.data.coil.enhanced
+import eu.kanade.tachiyomi.data.coil.originalSizeDisplay
+import eu.kanade.tachiyomi.data.coil.pageIndex
 import eu.kanade.tachiyomi.data.download.DownloadManager
 import eu.kanade.tachiyomi.source.model.Page
 import eu.kanade.tachiyomi.ui.reader.ReaderActivity
@@ -32,25 +47,31 @@ import eu.kanade.tachiyomi.ui.reader.panel.WebtoonPanelImageLoader
 import eu.kanade.tachiyomi.ui.reader.setting.ReaderPreferences
 import eu.kanade.tachiyomi.ui.reader.viewer.Viewer
 import eu.kanade.tachiyomi.ui.reader.viewer.ViewerNavigation.NavigationRegion
+import eu.kanade.tachiyomi.ui.reader.viewer.isStandardImageStream
 import eu.kanade.tachiyomi.util.system.EinkMotion
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import okio.Buffer
 import tachiyomi.core.common.util.lang.withIOContext
 import tachiyomi.core.common.util.lang.withUIContext
 import tachiyomi.core.common.util.system.logcat
 import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.get
 import uy.kohesive.injekt.injectLazy
+import logcat.LogPriority
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.time.Duration
@@ -90,6 +111,8 @@ class WebtoonViewer(
 
     private val panelOverlay = WebtoonPanelOverlayView(activity)
     private var panelModeActive = false
+    val isPanelModeActive: Boolean
+        get() = panelModeActive
     private var panelDetectJob: Job? = null
     private var panelLoadJob: Job? = null
     private var panelExtending = false
@@ -99,7 +122,16 @@ class WebtoonViewer(
     private var panelRangeEnd = -1
     private var panels: List<WebtoonPanel> = emptyList()
     private var currentPanelIndex = -1
-    private var panelRenderBitmaps: List<Bitmap> = emptyList()
+    private val panelBitmapLock = Any()
+    private val panelRawCache = LinkedHashMap<Int, Bitmap>()
+    private val panelEnhancedCache = LinkedHashMap<Int, Bitmap>()
+    private var panelBitmapCacheOpen = false
+    private val panelPendingPages = LinkedHashSet<Int>()
+    private val panelWantedPages = HashSet<Int>()
+    private var panelEnhanceInFlight = -1
+    private var panelEnhanceJob: Job? = null
+    private var panelEnhanceSignal: Channel<Unit>? = null
+    private val panelHandoffBitmaps = HashMap<ReaderPage, Bitmap>()
 
     /**
      * Configuration used by this viewer, like allow taps, or crop image borders.
@@ -393,12 +425,9 @@ class WebtoonViewer(
     private fun setPanelReadingEnabled(enabled: Boolean) {
         if (enabled == panelModeActive) return
         if (!enabled) {
-            val target = panels.getOrNull(currentPanelIndex)?.startPageIndex?.let { panelPages.getOrNull(it) }
-            stopPanelMode()
-            if (target != null) {
-                currentPage = target
-                moveToPage(target)
-            }
+            val anchor = panelExitAnchor()
+            stopPanelMode(handOffEnhanced = true)
+            restorePanelExitAnchor(anchor)
             return
         }
         val pages = (currentPage as? ReaderPage)?.chapter?.pages
@@ -417,7 +446,8 @@ class WebtoonViewer(
         panelModeActive = true
         frame.interactEnabled = false
         recycler.suppressLayout(true)
-        recyclePanelBitmaps()
+        pauseHoldersForPanelMode()
+        openPanelBitmapCache()
         panelOverlay.showLoading()
         panelRangeStart = max(0, currentIndex - 1)
         panelRangeEnd = min(pages.lastIndex, currentIndex + 2)
@@ -457,19 +487,7 @@ class WebtoonViewer(
                 continue
             }
             val page = panelPages.getOrNull(index) ?: continue
-            // 优先复用 holder 已超分/已显示的内存位图，不再重复解码原图。
-            val enhanced = awaitDisplayedBitmap(page)
-            if (enhanced != null) {
-                val preview = WebtoonPanelImageLoader.scalePreview(enhanced)
-                if (preview != null) {
-                    try {
-                        result[index] = WebtoonPanelDetector.profileFromBitmap(index, preview)
-                    } finally {
-                        if (preview !== enhanced) runCatching { preview.recycle() }
-                    }
-                    continue
-                }
-            }
+            // 分镜检测不依赖 NPU/超分，直接用原图缩放预览，避免和 holder 争抢。
             if (!ensurePageReady(page)) continue
             val preview = WebtoonPanelImageLoader.loadPreview(page, crop, aggressive) ?: continue
             try {
@@ -492,58 +510,31 @@ class WebtoonViewer(
         }
         panelLoadJob?.cancel()
         panelOverlay.showLoading()
-        recyclePanelBitmaps()
         val crop = panelCropBorders()
         val aggressive = panelCropAggressive()
+        val pageWidth = panelPageWidthPx()
+        schedulePanelEnhancements(index)
         panelLoadJob = scope.launch {
-            var render: List<WebtoonPanelRenderSlice> = emptyList()
-            var adopted = false
-            try {
-                render = withIOContext { loadPanelRenderSlices(panel, crop, aggressive) }
-                withUIContext {
-                    if (!panelModeActive || currentPanelIndex != index) return@withUIContext
-                    if (render.isEmpty()) {
+            val render = withIOContext {
+                loadPanelRenderSlices(panel, crop, aggressive, pageWidth)
+            }
+            withUIContext {
+                if (!panelModeActive || currentPanelIndex != index) return@withUIContext
+                if (render.isEmpty()) {
+                    val cached = buildPanelRenderFromCache(panel)
+                    if (cached != null) {
+                        panelOverlay.showPanel(cached)
+                        trimPanelCachesForPanel(panel)
+                    } else {
                         panelOverlay.showLoading()
-                        return@withUIContext
                     }
-                    panelRenderBitmaps = render.filter { it.owned }.map { it.bitmap }
-                    panelOverlay.showPanel(render)
-                    adopted = true
+                    return@withUIContext
                 }
-            } finally {
-                if (!adopted) {
-                    render.forEach { slice ->
-                        if (slice.owned) runCatching { slice.bitmap.recycle() }
-                    }
-                }
+                // 原图解码期间后台超分可能已经完成，显示前再取一次缓存里的最新结果。
+                val finalRender = buildPanelRenderFromCache(panel) ?: render
+                panelOverlay.showPanel(finalRender)
+                trimPanelCachesForPanel(panel)
             }
-        }
-    }
-
-    private fun pageHolder(page: ReaderPage): WebtoonPageHolder? {
-        val position = adapter.items.indexOf(page)
-        if (position < 0) return null
-        return recycler.findViewHolderForAdapterPosition(position) as? WebtoonPageHolder
-    }
-
-    /**
-     * 等待 holder 产出最终显示位图（开启超分时为超分后的图）。
-     * 已在内存立即返回；无 holder 或未开超分返回 null，由调用方走原图兜底。
-     */
-    private suspend fun currentDisplayedBitmap(page: ReaderPage): Bitmap? =
-        withContext(Dispatchers.Main) { pageHolder(page)?.displayedBitmap() }
-
-    private suspend fun awaitDisplayedBitmap(page: ReaderPage): Bitmap? {
-        currentDisplayedBitmap(page)?.let { return it }
-        if (readerPreferences.enhancementMode.get() == 0) return null
-        if (withContext(Dispatchers.Main) { pageHolder(page) } == null) return null
-        return withTimeoutOrNull(PANEL_PAGE_LOAD_TIMEOUT_MS) {
-            while (panelModeActive) {
-                currentDisplayedBitmap(page)?.let { return@withTimeoutOrNull it }
-                if (page.status is Page.State.Error) return@withTimeoutOrNull null
-                delay(40)
-            }
-            null
         }
     }
 
@@ -573,30 +564,42 @@ class WebtoonViewer(
         panel: WebtoonPanel,
         cropBorders: Boolean,
         cropAggressive: Boolean,
+        pageWidth: Int,
     ): List<WebtoonPanelRenderSlice> {
         val bitmaps = HashMap<Int, Bitmap?>()
-        val owned = HashMap<Int, Boolean>()
         for (slice in panel.slices) {
             if (slice.pageIndex in bitmaps) continue
+            // 1. 已有超分页直接复用
+            cachedPanelBitmap(panelEnhancedCache, slice.pageIndex)?.let {
+                bitmaps[slice.pageIndex] = it
+                continue
+            }
+            // 2. 已有原图缓存直接复用
+            cachedPanelBitmap(panelRawCache, slice.pageIndex)?.let {
+                bitmaps[slice.pageIndex] = it
+                continue
+            }
+            // 3. 先解全分辨率原图占位，超分交给后台队列逐页升级
             val page = panelPages.getOrNull(slice.pageIndex)
             if (page == null) {
                 bitmaps[slice.pageIndex] = null
-                continue
-            }
-            val enhanced = awaitDisplayedBitmap(page)
-            if (enhanced != null && !enhanced.isRecycled) {
-                bitmaps[slice.pageIndex] = enhanced
-                owned[slice.pageIndex] = false
                 continue
             }
             if (!ensurePageReady(page)) {
                 bitmaps[slice.pageIndex] = null
                 continue
             }
-            val raw = WebtoonPanelImageLoader.loadDisplayPage(page, cropBorders, cropAggressive)
-            bitmaps[slice.pageIndex] = raw
-            owned[slice.pageIndex] = true
+            val raw = WebtoonPanelImageLoader.loadDisplayPage(page, cropBorders, cropAggressive, pageWidth)
+            bitmaps[slice.pageIndex] = raw?.let { storePanelBitmap(panelRawCache, slice.pageIndex, it) }
         }
+        currentCoroutineContext().ensureActive()
+        return buildPanelRenderSlices(panel, bitmaps)
+    }
+
+    private fun buildPanelRenderSlices(
+        panel: WebtoonPanel,
+        bitmaps: Map<Int, Bitmap?>,
+    ): List<WebtoonPanelRenderSlice> {
         val result = ArrayList<WebtoonPanelRenderSlice>()
         for (slice in panel.slices) {
             val bitmap = bitmaps[slice.pageIndex] ?: continue
@@ -611,26 +614,439 @@ class WebtoonViewer(
                 result += WebtoonPanelRenderSlice(
                     bitmap = bitmap,
                     src = src,
-                    owned = owned[slice.pageIndex] ?: true,
+                    owned = false,
                 )
-            }
-        }
-        // 未使用的临时位图回收；复用自 holder 的超分位图不能回收。
-        val used = result.map { it.bitmap }.toSet()
-        bitmaps.forEach { (pageIndex, bitmap) ->
-            if (bitmap != null && bitmap !in used && owned[pageIndex] == true) {
-                runCatching { bitmap.recycle() }
             }
         }
         return result
     }
 
-    private fun recyclePanelBitmaps() {
-        panelRenderBitmaps.forEach { runCatching { it.recycle() } }
-        panelRenderBitmaps = emptyList()
+    private fun buildPanelRenderFromCache(panel: WebtoonPanel): List<WebtoonPanelRenderSlice>? {
+        val bitmaps = HashMap<Int, Bitmap?>()
+        synchronized(panelBitmapLock) {
+            if (!panelBitmapCacheOpen) return null
+            for (slice in panel.slices) {
+                if (slice.pageIndex in bitmaps) continue
+                val bitmap = panelEnhancedCache[slice.pageIndex] ?: panelRawCache[slice.pageIndex]
+                if (bitmap != null && !bitmap.isRecycled) {
+                    bitmaps[slice.pageIndex] = bitmap
+                }
+            }
+        }
+        if (panel.slices.any { it.pageIndex !in bitmaps }) return null
+        return buildPanelRenderSlices(panel, bitmaps).takeIf { it.isNotEmpty() }
     }
 
-    private fun stopPanelMode() {
+    private fun shouldUseCoilEnhance(page: ReaderPage, cropAggressive: Boolean): Boolean {
+        val einkGrayOn = Injekt.get<UiPreferences>().isEinkGrayscaleActive
+        val gammaNeedsDecode = Build.VERSION.SDK_INT < Build.VERSION_CODES.S &&
+            readerPreferences.gammaValueOrNull() != null
+        val enhanced = readerPreferences.enhancementMode.get() != 0 && !page.skipEnhance
+        return enhanced || einkGrayOn || cropAggressive || gammaNeedsDecode
+    }
+
+    /**
+     * 分镜专用整页增强解码：与 holder 走同一条 Coil 增强链，
+     * 但不依赖 RecyclerView 的 holder 生命周期，也不会因切格被取消。
+     */
+    private suspend fun decodePanelEnhancedPage(
+        page: ReaderPage,
+        pageIndex: Int,
+        cropBorders: Boolean,
+        cropAggressive: Boolean,
+        profiles: Map<Int, WebtoonPanelDetector.PageProfile>,
+        pageWidth: Int,
+    ): Bitmap? {
+        val enhanced = readerPreferences.enhancementMode.get() != 0 && !page.skipEnhance
+        val source = runCatching {
+            val streamFn = page.stream ?: return@runCatching null
+            streamFn().use { Buffer().readFrom(it) }
+        }.getOrNull() ?: return null
+        if (!isStandardImageStream(source)) return null
+        val height = panelPageDisplayHeightPx(pageIndex, pageWidth, profiles)
+        val request = ImageRequest.Builder(activity)
+            .data(source)
+            .memoryCachePolicy(CachePolicy.DISABLED)
+            .diskCachePolicy(CachePolicy.DISABLED)
+            .enhanced(enhanced)
+            .customDecoder(true)
+            .originalSizeDisplay(config.originalSize)
+            .pageIndex(pageIndex)
+            .size(pageWidth, height)
+            .precision(Precision.INEXACT)
+            .cropBorders(cropBorders)
+            .cropBordersAggressive(cropAggressive)
+            .crossfade(false)
+            .build()
+        val result = runCatching { activity.imageLoader.execute(request) }.getOrNull()
+        val bitmap = ((result as? SuccessResult)?.image as? BitmapImage)?.bitmap
+        return bitmap?.takeIf { !it.isRecycled }
+    }
+
+    private fun panelPageWidthPx(): Int {
+        val margin = Resources.getSystem().displayMetrics.widthPixels * (config.sidePadding / 100f)
+        val recyclerWidth = if (recycler.width > 0) {
+            recycler.width
+        } else {
+            activity.resources.displayMetrics.widthPixels
+        }
+        return (recyclerWidth - 2f * margin).toInt().coerceAtLeast(1)
+    }
+
+    private fun panelPageDisplayHeightPx(
+        pageIndex: Int,
+        width: Int,
+        profiles: Map<Int, WebtoonPanelDetector.PageProfile>,
+    ): Int {
+        val profile = profiles[pageIndex]
+        if (profile != null && profile.height > 0) {
+            return (width.toLong() * profile.height / WebtoonPanelDetector.PREVIEW_WIDTH)
+                .toInt()
+                .coerceAtLeast(1)
+        }
+        return activity.resources.displayMetrics.heightPixels.coerceAtLeast(1)
+    }
+
+    private fun schedulePanelEnhancements(panelIndex: Int) {
+        if (!panelModeActive) return
+        val panel = panels.getOrNull(panelIndex) ?: return
+        val desired = ArrayList<Int>()
+        val seen = HashSet<Int>()
+        fun addPanelPages(target: WebtoonPanel) {
+            for (slice in target.slices) {
+                if (seen.add(slice.pageIndex)) desired += slice.pageIndex
+            }
+        }
+        addPanelPages(panel)
+        var extraPages = 0
+        var nextIndex = panelIndex + 1
+        while (nextIndex < panels.size && extraPages < PANEL_ENHANCE_PREFETCH_PAGES) {
+            val before = seen.size
+            addPanelPages(panels[nextIndex])
+            extraPages += seen.size - before
+            nextIndex++
+        }
+        val aggressive = panelCropAggressive()
+        val candidates = desired.filter { pageIndex ->
+            val page = panelPages.getOrNull(pageIndex)
+            page != null && shouldUseCoilEnhance(page, aggressive)
+        }
+        var shouldSignal = false
+        synchronized(panelBitmapLock) {
+            if (!panelBitmapCacheOpen) return
+            panelWantedPages.clear()
+            panelWantedPages.addAll(desired)
+            panelPendingPages.clear()
+            for (pageIndex in candidates) {
+                if (pageIndex == panelEnhanceInFlight) continue
+                if (panelEnhancedCache.containsKey(pageIndex)) continue
+                panelPendingPages.add(pageIndex)
+            }
+            shouldSignal = panelPendingPages.isNotEmpty()
+        }
+        if (shouldSignal) {
+            panelEnhanceSignal?.trySend(Unit)
+        }
+    }
+
+    private suspend fun runPanelEnhanceWorker(signal: Channel<Unit>) {
+        while (panelModeActive) {
+            val pageIndex = synchronized(panelBitmapLock) {
+                var found = -1
+                while (panelPendingPages.isNotEmpty()) {
+                    val candidate = panelPendingPages.first()
+                    panelPendingPages.remove(candidate)
+                    if (
+                        panelBitmapCacheOpen &&
+                        candidate in panelWantedPages &&
+                        panelEnhancedCache[candidate] == null &&
+                        panelEnhanceInFlight != candidate
+                    ) {
+                        panelEnhanceInFlight = candidate
+                        found = candidate
+                        break
+                    }
+                }
+                found
+            }
+            if (pageIndex < 0) {
+                try {
+                    signal.receive()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
+                    break
+                }
+                continue
+            }
+            try {
+                enhancePanelPage(pageIndex)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                logcat(LogPriority.WARN, e)
+            } finally {
+                synchronized(panelBitmapLock) {
+                    if (panelEnhanceInFlight == pageIndex) panelEnhanceInFlight = -1
+                }
+            }
+        }
+    }
+
+    private suspend fun enhancePanelPage(pageIndex: Int) {
+        if (!panelModeActive) return
+        val page = panelPages.getOrNull(pageIndex) ?: return
+        val cropBorders = panelCropBorders()
+        val cropAggressive = panelCropAggressive()
+        if (!shouldUseCoilEnhance(page, cropAggressive)) return
+        val pageWidth = panelPageWidthPx()
+        val profiles = HashMap(panelProfiles)
+        if (!ensurePageReady(page)) return
+        if (!panelModeActive) return
+        val bitmap = withIOContext {
+            decodePanelEnhancedPage(page, pageIndex, cropBorders, cropAggressive, profiles, pageWidth)
+        } ?: return
+        var stored: Bitmap? = null
+        try {
+            currentCoroutineContext().ensureActive()
+            val stillNeeded = synchronized(panelBitmapLock) {
+                panelBitmapCacheOpen && pageIndex in panelWantedPages
+            }
+            if (stillNeeded) {
+                stored = storePanelBitmap(panelEnhancedCache, pageIndex, bitmap)
+                if (stored != null) {
+                    val keep = synchronized(panelBitmapLock) { panelWantedPages.toSet() }
+                    trimPanelBitmapCache(panelEnhancedCache, PANEL_ENHANCED_CACHE_LIMIT, keep)
+                    refreshCurrentPanelAfterEnhance(pageIndex)
+                }
+            }
+        } finally {
+            if (stored == null && !bitmap.isRecycled) {
+                runCatching { bitmap.recycle() }
+            }
+        }
+    }
+
+    private fun refreshCurrentPanelAfterEnhance(pageIndex: Int) {
+        if (!panelModeActive) return
+        val panel = panels.getOrNull(currentPanelIndex) ?: return
+        if (panel.slices.none { it.pageIndex == pageIndex }) return
+        val render = buildPanelRenderFromCache(panel) ?: return
+        panelOverlay.updatePanel(render)
+        trimPanelCachesForPanel(panel)
+    }
+
+    private fun cachedPanelBitmap(cache: LinkedHashMap<Int, Bitmap>, pageIndex: Int): Bitmap? =
+        synchronized(panelBitmapLock) {
+            if (!panelBitmapCacheOpen) return@synchronized null
+            val bitmap = cache.remove(pageIndex) ?: return@synchronized null
+            if (bitmap.isRecycled) return@synchronized null
+            cache[pageIndex] = bitmap
+            bitmap
+        }
+
+    private fun storePanelBitmap(
+        cache: LinkedHashMap<Int, Bitmap>,
+        pageIndex: Int,
+        bitmap: Bitmap,
+    ): Bitmap? {
+        var discard = false
+        synchronized(panelBitmapLock) {
+            if (!panelBitmapCacheOpen) {
+                discard = true
+            } else {
+                cache.remove(pageIndex)?.let { old ->
+                    if (old !== bitmap) runCatching { old.recycle() }
+                }
+                cache[pageIndex] = bitmap
+            }
+        }
+        if (discard) {
+            runCatching { bitmap.recycle() }
+            return null
+        }
+        return bitmap
+    }
+
+    private fun trimPanelBitmapCache(
+        cache: LinkedHashMap<Int, Bitmap>,
+        limit: Int,
+        keep: Set<Int>,
+    ) {
+        val evicted = ArrayList<Bitmap>()
+        synchronized(panelBitmapLock) {
+            val iterator = cache.entries.iterator()
+            while (cache.size > limit && iterator.hasNext()) {
+                val entry = iterator.next()
+                if (entry.key in keep) continue
+                iterator.remove()
+                evicted += entry.value
+            }
+        }
+        evicted.forEach { runCatching { it.recycle() } }
+    }
+
+    private fun trimPanelCachesForPanel(panel: WebtoonPanel) {
+        val keepPages = panel.slices.map { it.pageIndex }.toSet()
+        evictRawForEnhanced(panel)
+        val rawKeep = synchronized(panelBitmapLock) {
+            keepPages.filterTo(HashSet()) { !panelEnhancedCache.containsKey(it) }
+        }
+        trimPanelBitmapCache(panelRawCache, PANEL_RAW_CACHE_LIMIT, rawKeep)
+        trimPanelBitmapCache(panelEnhancedCache, PANEL_ENHANCED_CACHE_LIMIT, keepPages)
+    }
+
+    private fun evictRawForEnhanced(panel: WebtoonPanel) {
+        val evicted = ArrayList<Bitmap>()
+        synchronized(panelBitmapLock) {
+            for (pageIndex in panel.slices.map { it.pageIndex }.distinct()) {
+                if (panelEnhancedCache.containsKey(pageIndex)) {
+                    panelRawCache.remove(pageIndex)?.let { evicted += it }
+                }
+            }
+        }
+        evicted.forEach { runCatching { it.recycle() } }
+    }
+
+    private fun openPanelBitmapCache() {
+        cancelPanelEnhanceWorker()
+        val oldHandoff = panelHandoffBitmaps.values.toList()
+        panelHandoffBitmaps.clear()
+        oldHandoff.forEach { runCatching { it.recycle() } }
+        val old = ArrayList<Bitmap>()
+        synchronized(panelBitmapLock) {
+            old += panelRawCache.values
+            old += panelEnhancedCache.values
+            panelRawCache.clear()
+            panelEnhancedCache.clear()
+            panelPendingPages.clear()
+            panelWantedPages.clear()
+            panelEnhanceInFlight = -1
+            panelBitmapCacheOpen = true
+        }
+        old.forEach { runCatching { it.recycle() } }
+        val signal = Channel<Unit>(Channel.CONFLATED)
+        panelEnhanceSignal = signal
+        panelEnhanceJob = scope.launch { runPanelEnhanceWorker(signal) }
+    }
+
+    private fun closePanelBitmapCache(handOffEnhanced: Boolean) {
+        cancelPanelEnhanceWorker()
+        val transfer = ArrayList<Pair<Int, Bitmap>>()
+        val old = ArrayList<Bitmap>()
+        synchronized(panelBitmapLock) {
+            panelBitmapCacheOpen = false
+            panelPendingPages.clear()
+            panelWantedPages.clear()
+            panelEnhanceInFlight = -1
+            val enhancedPages = HashSet<Int>()
+            if (handOffEnhanced) {
+                for ((pageIndex, bitmap) in panelEnhancedCache) {
+                    if (!bitmap.isRecycled) {
+                        enhancedPages += pageIndex
+                        transfer += pageIndex to bitmap
+                    } else {
+                        old += bitmap
+                    }
+                }
+                for ((pageIndex, bitmap) in panelRawCache) {
+                    // 该页已有超分图就用超分图；没有超分图时原图也一并交接，避免退出后重新解码。
+                    if (pageIndex !in enhancedPages && !bitmap.isRecycled) {
+                        transfer += pageIndex to bitmap
+                    } else {
+                        old += bitmap
+                    }
+                }
+            } else {
+                old += panelEnhancedCache.values
+                old += panelRawCache.values
+            }
+            panelEnhancedCache.clear()
+            panelRawCache.clear()
+        }
+        old.forEach { runCatching { it.recycle() } }
+        if (handOffEnhanced) {
+            for ((pageIndex, bitmap) in transfer) {
+                val page = panelPages.getOrNull(pageIndex)
+                if (page == null) {
+                    runCatching { bitmap.recycle() }
+                } else {
+                    panelHandoffBitmaps.remove(page)?.let { runCatching { it.recycle() } }
+                    panelHandoffBitmaps[page] = bitmap
+                }
+            }
+        } else {
+            val stale = panelHandoffBitmaps.values.toList()
+            panelHandoffBitmaps.clear()
+            stale.forEach { runCatching { it.recycle() } }
+        }
+    }
+
+    private fun cancelPanelEnhanceWorker() {
+        val job = panelEnhanceJob
+        panelEnhanceJob = null
+        job?.cancel()
+        val signal = panelEnhanceSignal
+        panelEnhanceSignal = null
+        signal?.close()
+    }
+
+    fun takePanelEnhancedBitmap(page: ReaderPage): Bitmap? {
+        val bitmap = panelHandoffBitmaps.remove(page) ?: return null
+        return bitmap.takeIf { !it.isRecycled }
+    }
+
+    private fun pauseHoldersForPanelMode() {
+        for (i in 0 until recycler.childCount) {
+            val child = recycler.getChildAt(i) ?: continue
+            val holder = recycler.getChildViewHolder(child) as? WebtoonPageHolder ?: continue
+            holder.suspendForPanelMode()
+        }
+    }
+
+    private fun refreshVisibleHoldersAfterPanelMode() {
+        for (i in 0 until recycler.childCount) {
+            val child = recycler.getChildAt(i) ?: continue
+            val holder = recycler.getChildViewHolder(child) as? WebtoonPageHolder ?: continue
+            val page = holder.boundPage()
+            val hasHandoff = page != null && panelHandoffBitmaps.containsKey(page)
+            holder.refreshAfterPanelMode(force = hasHandoff)
+        }
+    }
+
+    /** 退出分镜时回到当前分镜所在位置，而不是所在页的页首。 */
+    private fun panelExitAnchor(): Pair<ReaderPage, Int>? {
+        val panel = panels.getOrNull(currentPanelIndex) ?: return null
+        val pageIndex = panel.startPageIndex
+        val page = panelPages.getOrNull(pageIndex) ?: return null
+        val top = panel.slices.firstOrNull()?.top ?: 0f
+        val profile = panelProfiles[pageIndex]
+        val offset = if (profile != null && profile.height > 0) {
+            val pageHeight = panelPageWidthPx().toFloat() * profile.height /
+                WebtoonPanelDetector.PREVIEW_WIDTH
+            -(top.coerceIn(0f, 1f) * pageHeight).toInt()
+        } else {
+            0
+        }
+        return page to offset
+    }
+
+    private fun restorePanelExitAnchor(anchor: Pair<ReaderPage, Int>?) {
+        if (anchor != null) {
+            val (page, offset) = anchor
+            val position = adapter.items.indexOf(page)
+            if (position != -1) {
+                currentPage = page
+                activity.onPageSelected(page)
+                scrollAnimator?.cancel()
+                recycler.stopScroll()
+                layoutManager.scrollToPositionWithOffset(position, offset)
+            }
+        }
+        recycler.post { refreshVisibleHoldersAfterPanelMode() }
+    }
+
+    private fun stopPanelMode(handOffEnhanced: Boolean = false) {
         panelModeActive = false
         panelExtending = false
         frame.interactEnabled = true
@@ -640,19 +1056,16 @@ class WebtoonViewer(
         panelLoadJob?.cancel()
         panelLoadJob = null
         panelOverlay.hide()
-        recyclePanelBitmaps()
+        closePanelBitmapCache(handOffEnhanced)
         panels = emptyList()
         panelProfiles.clear()
         currentPanelIndex = -1
     }
 
     private fun exitPanelModeFromOverlay() {
-        val target = panels.getOrNull(currentPanelIndex)?.startPageIndex?.let { panelPages.getOrNull(it) }
-        stopPanelMode()
-        if (target != null) {
-            currentPage = target
-            moveToPage(target)
-        }
+        val anchor = panelExitAnchor()
+        stopPanelMode(handOffEnhanced = true)
+        restorePanelExitAnchor(anchor)
         readerPreferences.webtoonPanelReading.set(false)
     }
 
@@ -1103,3 +1516,10 @@ private const val DOUBLE_TAP_ROLLBACK_WINDOW_MS = 350L
 
 /** 条漫分镜按需加载相邻页的等待上限，避免网络/解码异常时永远停在“检测分镜”。 */
 private const val PANEL_PAGE_LOAD_TIMEOUT_MS = 15_000L
+
+/** 分镜模式内复用的超分页缓存数：当前分镜页 + 向后预取的 2 页。 */
+private const val PANEL_ENHANCED_CACHE_LIMIT = 3
+/** 分镜模式内原图占位缓存数；一旦该页有超分图会立即淘汰原图。 */
+private const val PANEL_RAW_CACHE_LIMIT = 1
+/** 分镜模式向后预取超分的页数。 */
+private const val PANEL_ENHANCE_PREFETCH_PAGES = 2

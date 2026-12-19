@@ -11,7 +11,8 @@ import kotlin.math.max
 object WebtoonPanelImageLoader {
 
     private const val PREVIEW_MAX_SAMPLE_EDGE = 4096
-    private const val DISPLAY_MAX_EDGE = 1920
+    /** 显示用解码的宽度上限；条漫长图只按宽度采样，绝不用高度约束采样率。 */
+    private const val DISPLAY_MAX_WIDTH = 2048
 
     /** 把已解码的最终位图（如超分图）缩成白边检测用的预览图；宽高不足时原样返回。 */
     fun scalePreview(bitmap: Bitmap): Bitmap? {
@@ -63,6 +64,7 @@ object WebtoonPanelImageLoader {
         page: ReaderPage,
         cropBorders: Boolean,
         cropBordersAggressive: Boolean,
+        targetWidth: Int,
     ): Bitmap? = runCatching {
         val bytes = readBytes(page) ?: return@runCatching null
         val decoder = ImageDecoder.newInstance(
@@ -73,8 +75,14 @@ object WebtoonPanelImageLoader {
         ) ?: return@runCatching null
         try {
             if (decoder.width <= 0 || decoder.height <= 0) return@runCatching null
+            // 条漫按宽度适配显示：采样只由宽度决定，且不能把宽度降到显示宽度以下，
+            // 否则又窄又长的整页图会把宽度压成极小值，分镜放大后必然模糊。
+            val minWidth = targetWidth.coerceAtLeast(1)
             var sampleSize = 1
-            while (max(decoder.width, decoder.height) / sampleSize > DISPLAY_MAX_EDGE) {
+            while (
+                decoder.width / (sampleSize * 2) >= minWidth &&
+                decoder.width / sampleSize > DISPLAY_MAX_WIDTH
+            ) {
                 sampleSize *= 2
             }
             decoder.decode(sampleSize = sampleSize)
