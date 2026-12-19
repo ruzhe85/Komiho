@@ -44,6 +44,7 @@ import eu.kanade.tachiyomi.ui.reader.model.ViewerChapters
 import eu.kanade.tachiyomi.ui.reader.panel.WebtoonPanel
 import eu.kanade.tachiyomi.ui.reader.panel.WebtoonPanelDetector
 import eu.kanade.tachiyomi.ui.reader.panel.WebtoonPanelImageLoader
+import eu.kanade.tachiyomi.ui.reader.panel.WebtoonPanelSlice
 import eu.kanade.tachiyomi.ui.reader.setting.ReaderPreferences
 import eu.kanade.tachiyomi.ui.reader.viewer.Viewer
 import eu.kanade.tachiyomi.ui.reader.viewer.ViewerNavigation.NavigationRegion
@@ -114,8 +115,10 @@ class WebtoonViewer(
     val isPanelModeActive: Boolean
         get() = panelModeActive
     private var panelDetectJob: Job? = null
+    private var panelExtendJob: Job? = null
     private var panelLoadJob: Job? = null
     private var panelExtending = false
+    private var pendingPanelStep = 0
     private var panelPages: List<ReaderPage> = emptyList()
     private val panelProfiles = HashMap<Int, WebtoonPanelDetector.PageProfile>()
     private var panelRangeStart = 0
@@ -443,6 +446,7 @@ class WebtoonViewer(
         panels = emptyList()
         currentPanelIndex = -1
         panelExtending = false
+        pendingPanelStep = 0
         panelModeActive = true
         frame.interactEnabled = false
         recycler.suppressLayout(true)
@@ -452,6 +456,8 @@ class WebtoonViewer(
         panelRangeStart = max(0, currentIndex - 1)
         panelRangeEnd = min(pages.lastIndex, currentIndex + 2)
         panelDetectJob?.cancel()
+        panelExtendJob?.cancel()
+        panelExtendJob = null
         panelLoadJob?.cancel()
         panelDetectJob = scope.launch {
             val cached = HashMap(panelProfiles)
@@ -462,6 +468,7 @@ class WebtoonViewer(
                 panels = WebtoonPanelDetector.detect(panelProfiles.values.toList())
                 if (panels.isEmpty()) {
                     stopPanelMode()
+                    restorePanelExitAnchor(null)
                     readerPreferences.webtoonPanelReading.set(false)
                     return@withUIContext
                 }
@@ -509,6 +516,16 @@ class WebtoonViewer(
             activity.onPageSelected(startPage)
         }
         panelLoadJob?.cancel()
+        // 缓存命中时同步显示，避免每次切格都闪「检测分镜…」或黑屏。
+        val cached = buildPanelRenderFromCache(panel)
+        if (cached != null) {
+            panelOverlay.showPanel(cached)
+            notifyPanelPageLoaded(panel)
+            trimPanelCachesForPanel(panel)
+            schedulePanelEnhancements(index)
+            maybePrefetchPanelRange()
+            return
+        }
         panelOverlay.showLoading()
         val crop = panelCropBorders()
         val aggressive = panelCropAggressive()
@@ -524,6 +541,7 @@ class WebtoonViewer(
                     val cached = buildPanelRenderFromCache(panel)
                     if (cached != null) {
                         panelOverlay.showPanel(cached)
+                        notifyPanelPageLoaded(panel)
                         trimPanelCachesForPanel(panel)
                     } else {
                         panelOverlay.showLoading()
@@ -533,9 +551,15 @@ class WebtoonViewer(
                 // 原图解码期间后台超分可能已经完成，显示前再取一次缓存里的最新结果。
                 val finalRender = buildPanelRenderFromCache(panel) ?: render
                 panelOverlay.showPanel(finalRender)
+                notifyPanelPageLoaded(panel)
                 trimPanelCachesForPanel(panel)
             }
         }
+        maybePrefetchPanelRange()
+    }
+
+    private fun notifyPanelPageLoaded(panel: WebtoonPanel) {
+        panelPages.getOrNull(panel.startPageIndex)?.let { activity.onPageLoaded(it) }
     }
 
     /**
@@ -566,20 +590,29 @@ class WebtoonViewer(
         cropAggressive: Boolean,
         pageWidth: Int,
     ): List<WebtoonPanelRenderSlice> {
+        val pages = panel.slices.map { it.pageIndex }.distinct()
+        // 跨页合并分镜的所有切片必须来自同一画质层：全部已超分才用超分图，
+        // 否则统一用原图，避免页缝两侧一边超分一边原图出现明显拼缝。
+        val allEnhanced = synchronized(panelBitmapLock) {
+            panelBitmapCacheOpen &&
+                pages.isNotEmpty() &&
+                pages.all { panelEnhancedCache.containsKey(it) }
+        }
         val bitmaps = HashMap<Int, Bitmap?>()
         for (slice in panel.slices) {
             if (slice.pageIndex in bitmaps) continue
-            // 1. 已有超分页直接复用
-            cachedPanelBitmap(panelEnhancedCache, slice.pageIndex)?.let {
-                bitmaps[slice.pageIndex] = it
-                continue
+            if (allEnhanced) {
+                cachedPanelBitmap(panelEnhancedCache, slice.pageIndex)?.let {
+                    bitmaps[slice.pageIndex] = it
+                    continue
+                }
             }
-            // 2. 已有原图缓存直接复用
+            // 原图缓存直接复用
             cachedPanelBitmap(panelRawCache, slice.pageIndex)?.let {
                 bitmaps[slice.pageIndex] = it
                 continue
             }
-            // 3. 先解全分辨率原图占位，超分交给后台队列逐页升级
+            // 先解全分辨率原图占位，超分交给后台队列逐页升级
             val page = panelPages.getOrNull(slice.pageIndex)
             if (page == null) {
                 bitmaps[slice.pageIndex] = null
@@ -601,14 +634,44 @@ class WebtoonViewer(
         bitmaps: Map<Int, Bitmap?>,
     ): List<WebtoonPanelRenderSlice> {
         val result = ArrayList<WebtoonPanelRenderSlice>()
-        for (slice in panel.slices) {
+        val lastIndex = panel.slices.lastIndex
+        for ((index, slice) in panel.slices.withIndex()) {
             val bitmap = bitmaps[slice.pageIndex] ?: continue
             if (bitmap.isRecycled || bitmap.width <= 0 || bitmap.height <= 0) continue
+            val left = (slice.left * bitmap.width).toInt().coerceIn(0, bitmap.width - 1)
+            val right = (slice.right * bitmap.width).toInt().coerceIn(left + 1, bitmap.width)
+            var top = (slice.top * bitmap.height).toInt().coerceIn(0, bitmap.height - 1)
+            var bottom = (slice.bottom * bitmap.height).toInt().coerceIn(top + 1, bitmap.height)
+            if (lastIndex > 0) {
+                // 跨页拼接缝：检测用的是缩略图，边界可能残留半行到几行白边/浅灰页面边，
+                // 在整页位图上沿缝向内裁掉这些近白行，避免原图或超分下出现明显拼缝。
+                val maxTrim = ((bitmap.width * PANEL_SEAM_TRIM_MAX_PREVIEW_ROWS) /
+                    WebtoonPanelDetector.PREVIEW_WIDTH).toInt().coerceAtLeast(1)
+                val pixels = IntArray(bitmap.width)
+                if (index > 0) {
+                    var trimmed = 0
+                    while (top < bottom - 1 && trimmed < maxTrim &&
+                        isSeamWhiteRow(bitmap, top, left, right, pixels)
+                    ) {
+                        top++
+                        trimmed++
+                    }
+                }
+                if (index < lastIndex) {
+                    var trimmed = 0
+                    while (bottom > top + 1 && trimmed < maxTrim &&
+                        isSeamWhiteRow(bitmap, bottom - 1, left, right, pixels)
+                    ) {
+                        bottom--
+                        trimmed++
+                    }
+                }
+            }
             val src = android.graphics.RectF(
-                slice.left * bitmap.width,
-                slice.top * bitmap.height,
-                slice.right * bitmap.width,
-                slice.bottom * bitmap.height,
+                left.toFloat(),
+                top.toFloat(),
+                right.toFloat(),
+                bottom.toFloat(),
             )
             if (src.width() > 0f && src.height() > 0f) {
                 result += WebtoonPanelRenderSlice(
@@ -621,19 +684,53 @@ class WebtoonViewer(
         return result
     }
 
+    private fun isSeamWhiteRow(
+        bitmap: Bitmap,
+        y: Int,
+        left: Int,
+        right: Int,
+        pixels: IntArray,
+    ): Boolean {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && bitmap.config == Bitmap.Config.HARDWARE) {
+            return false
+        }
+        val width = right - left
+        if (width <= 0 || y < 0 || y >= bitmap.height) return false
+        bitmap.getPixels(pixels, 0, width, left, y, width, 1)
+        var white = 0
+        for (i in 0 until width) {
+            val pixel = pixels[i]
+            val a = (pixel ushr 24) and 0xFF
+            if (a < 128) {
+                white++
+                continue
+            }
+            val r = (pixel shr 16) and 0xFF
+            val g = (pixel shr 8) and 0xFF
+            val b = pixel and 0xFF
+            if (r >= PANEL_SEAM_WHITE_CHANNEL && g >= PANEL_SEAM_WHITE_CHANNEL && b >= PANEL_SEAM_WHITE_CHANNEL) {
+                white++
+            }
+        }
+        return white.toFloat() / width >= PANEL_SEAM_WHITE_RATIO
+    }
+
     private fun buildPanelRenderFromCache(panel: WebtoonPanel): List<WebtoonPanelRenderSlice>? {
+        val pages = panel.slices.map { it.pageIndex }.distinct()
+        if (pages.isEmpty()) return null
         val bitmaps = HashMap<Int, Bitmap?>()
         synchronized(panelBitmapLock) {
             if (!panelBitmapCacheOpen) return null
-            for (slice in panel.slices) {
-                if (slice.pageIndex in bitmaps) continue
-                val bitmap = panelEnhancedCache[slice.pageIndex] ?: panelRawCache[slice.pageIndex]
+            val allEnhanced = pages.all { panelEnhancedCache.containsKey(it) }
+            val source = if (allEnhanced) panelEnhancedCache else panelRawCache
+            for (pageIndex in pages) {
+                val bitmap = source[pageIndex]
                 if (bitmap != null && !bitmap.isRecycled) {
-                    bitmaps[slice.pageIndex] = bitmap
+                    bitmaps[pageIndex] = bitmap
                 }
             }
         }
-        if (panel.slices.any { it.pageIndex !in bitmaps }) return null
+        if (pages.any { it !in bitmaps }) return null
         return buildPanelRenderSlices(panel, bitmaps).takeIf { it.isNotEmpty() }
     }
 
@@ -833,6 +930,7 @@ class WebtoonViewer(
         if (panel.slices.none { it.pageIndex == pageIndex }) return
         val render = buildPanelRenderFromCache(panel) ?: return
         panelOverlay.updatePanel(render)
+        notifyPanelPageLoaded(panel)
         trimPanelCachesForPanel(panel)
     }
 
@@ -888,10 +986,14 @@ class WebtoonViewer(
 
     private fun trimPanelCachesForPanel(panel: WebtoonPanel) {
         val keepPages = panel.slices.map { it.pageIndex }.toSet()
-        evictRawForEnhanced(panel)
-        val rawKeep = synchronized(panelBitmapLock) {
-            keepPages.filterTo(HashSet()) { !panelEnhancedCache.containsKey(it) }
+        val allEnhanced = synchronized(panelBitmapLock) {
+            keepPages.isNotEmpty() && keepPages.all { panelEnhancedCache.containsKey(it) }
         }
+        // 只有当前分镜所有页都已超分时才淘汰原图；否则保留原图用于整镜统一显示。
+        if (allEnhanced) {
+            evictRawForEnhanced(panel)
+        }
+        val rawKeep = if (allEnhanced) emptySet() else keepPages
         trimPanelBitmapCache(panelRawCache, PANEL_RAW_CACHE_LIMIT, rawKeep)
         trimPanelBitmapCache(panelEnhancedCache, PANEL_ENHANCED_CACHE_LIMIT, keepPages)
     }
@@ -1049,10 +1151,13 @@ class WebtoonViewer(
     private fun stopPanelMode(handOffEnhanced: Boolean = false) {
         panelModeActive = false
         panelExtending = false
+        pendingPanelStep = 0
         frame.interactEnabled = true
         recycler.suppressLayout(false)
         panelDetectJob?.cancel()
         panelDetectJob = null
+        panelExtendJob?.cancel()
+        panelExtendJob = null
         panelLoadJob?.cancel()
         panelLoadJob = null
         panelOverlay.hide()
@@ -1075,39 +1180,80 @@ class WebtoonViewer(
         val h = panelOverlay.height.coerceAtLeast(1)
         when (config.navigator.getAction(PointF(x / w, y / h))) {
             NavigationRegion.MENU -> activity.toggleMenu()
-            NavigationRegion.NEXT, NavigationRegion.RIGHT -> nextWebtoonPanel()
-            NavigationRegion.PREV, NavigationRegion.LEFT -> prevWebtoonPanel()
+            NavigationRegion.NEXT, NavigationRegion.RIGHT -> {
+                if (!panelOverlay.scrollPage(down = true)) nextWebtoonPanel()
+            }
+            NavigationRegion.PREV, NavigationRegion.LEFT -> {
+                if (!panelOverlay.scrollPage(down = false)) prevWebtoonPanel()
+            }
         }
     }
 
     private fun nextWebtoonPanel() {
-        if (!panelModeActive || panelExtending) return
+        if (!panelModeActive) return
+        if (panelExtending) {
+            pendingPanelStep = 1
+            return
+        }
         if (currentPanelIndex in 0 until panels.lastIndex) {
             showWebtoonPanel(currentPanelIndex + 1)
             return
         }
-        if (panelRangeEnd < panelPages.lastIndex) extendPanelRange(forward = true)
+        if (panelRangeEnd < panelPages.lastIndex) extendPanelRange(forward = true, advance = true)
     }
 
     private fun prevWebtoonPanel() {
-        if (!panelModeActive || panelExtending) return
+        if (!panelModeActive) return
+        if (panelExtending) {
+            pendingPanelStep = -1
+            return
+        }
         if (currentPanelIndex > 0) {
             showWebtoonPanel(currentPanelIndex - 1)
             return
         }
-        if (panelRangeStart > 0) extendPanelRange(forward = false)
+        if (panelRangeStart > 0) extendPanelRange(forward = false, advance = true)
     }
 
-    private fun extendPanelRange(forward: Boolean) {
+    /**
+     * 分镜范围边缘的分镜可能还没看到相邻页而被误判成独立的半页：
+     * 在接近范围首尾时提前向后/向前多载入两页，保证用户翻到边界前已合并成完整分镜。
+     */
+    private fun maybePrefetchPanelRange() {
+        if (!panelModeActive || panelExtending || panels.isEmpty()) return
+        val forwardNeeded = panelRangeEnd < panelPages.lastIndex &&
+            currentPanelIndex >= panels.lastIndex - 1
+        val backwardNeeded = panelRangeStart > 0 && currentPanelIndex <= 1
+        when {
+            forwardNeeded -> extendPanelRange(forward = true, advance = false)
+            backwardNeeded -> extendPanelRange(forward = false, advance = false)
+        }
+    }
+
+    private fun findPanelIndexContaining(panelList: List<WebtoonPanel>, oldSlice: WebtoonPanelSlice?): Int {
+        if (oldSlice == null) return -1
+        return panelList.indexOfFirst { panel ->
+            panel.slices.any { slice ->
+                slice.pageIndex == oldSlice.pageIndex && (
+                    kotlin.math.abs(slice.top - oldSlice.top) < 0.002f ||
+                        kotlin.math.abs(slice.bottom - oldSlice.bottom) < 0.002f
+                    )
+            }
+        }
+    }
+
+    private fun extendPanelRange(forward: Boolean, advance: Boolean) {
         if (panelExtending || panelPages.isEmpty()) return
         val newStart = if (forward) panelRangeStart else max(0, panelRangeStart - 2)
         val newEnd = if (forward) min(panelPages.lastIndex, panelRangeEnd + 2) else panelRangeEnd
         if (newStart == panelRangeStart && newEnd == panelRangeEnd) return
-        val oldFirst = panels.getOrNull(currentPanelIndex)?.slices?.firstOrNull()
+        val oldPanel = panels.getOrNull(currentPanelIndex)
+        val oldFirst = oldPanel?.slices?.firstOrNull()
         val oldCurrentIndex = currentPanelIndex
         panelExtending = true
-        panelDetectJob?.cancel()
-        panelDetectJob = scope.launch {
+        panelExtendJob?.cancel()
+        panelExtendJob = scope.launch {
+            val selfJob = currentCoroutineContext()[Job]
             try {
                 val cached = HashMap(panelProfiles)
                 val loaded = withIOContext { loadPanelProfiles(newStart, newEnd, cached) }
@@ -1117,26 +1263,48 @@ class WebtoonViewer(
                     panelRangeStart = newStart
                     panelRangeEnd = newEnd
                     panels = WebtoonPanelDetector.detect(panelProfiles.values.toList())
-                    val matched = if (oldFirst != null) {
-                        panels.indexOfFirst { panel ->
-                            val first = panel.slices.firstOrNull()
-                            first != null &&
-                                first.pageIndex == oldFirst.pageIndex &&
-                                kotlin.math.abs(first.top - oldFirst.top) < 0.002f
-                        }
+                    val matched = findPanelIndexContaining(panels, oldFirst)
+                    val base = if (matched >= 0) {
+                        matched
                     } else {
-                        -1
+                        oldCurrentIndex.coerceIn(0, panels.lastIndex.coerceAtLeast(0))
                     }
-                    val base = if (matched >= 0) matched else oldCurrentIndex.coerceIn(0, panels.lastIndex.coerceAtLeast(0))
-                    val target = if (forward) base + 1 else base - 1
-                    if (target in panels.indices) {
-                        showWebtoonPanel(target)
+                    val merged = matched >= 0 && oldPanel != null && panels[matched] != oldPanel
+                    if (advance) {
+                        if (merged) {
+                            // 边界分镜跨页合并变长了：停留在完整的合并分镜上，而不是跳过它。
+                            showWebtoonPanel(base)
+                        } else {
+                            val target = if (forward) base + 1 else base - 1
+                            if (target in panels.indices) {
+                                showWebtoonPanel(target)
+                            } else if (base in panels.indices) {
+                                currentPanelIndex = base
+                            }
+                        }
                     } else if (base in panels.indices) {
                         currentPanelIndex = base
+                        if (merged) {
+                            showWebtoonPanel(base)
+                        }
                     }
                 }
             } finally {
-                withUIContext { panelExtending = false }
+                withUIContext {
+                    if (panelExtendJob === selfJob) panelExtendJob = null
+                    panelExtending = false
+                    if (!panelModeActive) {
+                        pendingPanelStep = 0
+                    } else {
+                        val step = pendingPanelStep
+                        pendingPanelStep = 0
+                        when {
+                            step > 0 -> nextWebtoonPanel()
+                            step < 0 -> prevWebtoonPanel()
+                            else -> maybePrefetchPanelRange()
+                        }
+                    }
+                }
             }
         }
     }
@@ -1523,3 +1691,9 @@ private const val PANEL_ENHANCED_CACHE_LIMIT = 3
 private const val PANEL_RAW_CACHE_LIMIT = 1
 /** 分镜模式向后预取超分的页数。 */
 private const val PANEL_ENHANCE_PREFETCH_PAGES = 2
+/** 跨页拼接缝处按原始页分辨率清理近白残边的通道阈值。 */
+private const val PANEL_SEAM_WHITE_CHANNEL = 225
+/** 跨页拼接缝处近白行的像素占比阈值（允许轻微压缩噪声）。 */
+private const val PANEL_SEAM_WHITE_RATIO = 0.97f
+/** 跨页拼接缝每条边最多向内裁掉的预览图行数，防止误裁主体内容。 */
+private const val PANEL_SEAM_TRIM_MAX_PREVIEW_ROWS = 3

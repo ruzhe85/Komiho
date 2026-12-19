@@ -60,6 +60,7 @@ internal class WebtoonPanelOverlayView(context: Context) : View(context) {
     private var slices: List<WebtoonPanelRenderSlice> = emptyList()
     private var loading = false
     private var scrollY = 0f
+    private var contentHeightValue = 0f
     private var exitPressed = false
     private var downX = 0f
     private var downY = 0f
@@ -83,6 +84,7 @@ internal class WebtoonPanelOverlayView(context: Context) : View(context) {
         slices = emptyList()
         loading = true
         scrollY = 0f
+        contentHeightValue = 0f
         exitPressed = false
         visibility = VISIBLE
         invalidate()
@@ -92,6 +94,7 @@ internal class WebtoonPanelOverlayView(context: Context) : View(context) {
         slices = newSlices
         loading = false
         scrollY = 0f
+        contentHeightValue = computeContentHeight()
         exitPressed = false
         visibility = VISIBLE
         invalidate()
@@ -101,6 +104,7 @@ internal class WebtoonPanelOverlayView(context: Context) : View(context) {
     fun updatePanel(newSlices: List<WebtoonPanelRenderSlice>) {
         slices = newSlices
         loading = false
+        contentHeightValue = computeContentHeight()
         scrollY = scrollY.coerceIn(0f, maxScroll())
         visibility = VISIBLE
         invalidate()
@@ -110,9 +114,34 @@ internal class WebtoonPanelOverlayView(context: Context) : View(context) {
         slices = emptyList()
         loading = false
         scrollY = 0f
+        contentHeightValue = 0f
         exitPressed = false
         visibility = GONE
         invalidate()
+    }
+
+    /** 点击翻页时先滚动当前未显示完的分镜；已经到底/到顶才返回 false 让调用方切换分镜。 */
+    fun scrollPage(down: Boolean): Boolean {
+        val max = maxScroll()
+        if (max <= 0f) return false
+        val step = (height * 0.85f).coerceAtLeast(1f)
+        return if (down) {
+            if (scrollY >= max - 0.5f) return false
+            scrollY = (scrollY + step).coerceAtMost(max)
+            invalidate()
+            true
+        } else {
+            if (scrollY <= 0.5f) return false
+            scrollY = (scrollY - step).coerceAtLeast(0f)
+            invalidate()
+            true
+        }
+    }
+
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        contentHeightValue = computeContentHeight()
+        scrollY = scrollY.coerceIn(0f, maxScroll())
     }
 
     override fun onDraw(canvas: Canvas) {
@@ -126,7 +155,7 @@ internal class WebtoonPanelOverlayView(context: Context) : View(context) {
             val baseline = height / 2f - (hintPaint.descent() + hintPaint.ascent()) / 2f
             canvas.drawText(text, width / 2f, baseline, hintPaint)
         } else {
-            val totalHeight = contentHeight()
+            val totalHeight = contentHeightValue
             var y = if (totalHeight < height) {
                 (height - totalHeight) / 2f
             } else {
@@ -169,7 +198,7 @@ internal class WebtoonPanelOverlayView(context: Context) : View(context) {
         return RectF(right - size, top, right, top + size)
     }
 
-    private fun contentHeight(): Float {
+    private fun computeContentHeight(): Float {
         if (width <= 0) return 0f
         var total = 0f
         for (slice in slices) {
@@ -185,7 +214,7 @@ internal class WebtoonPanelOverlayView(context: Context) : View(context) {
         return total
     }
 
-    private fun maxScroll(): Float = max(0f, contentHeight() - height)
+    private fun maxScroll(): Float = max(0f, contentHeightValue - height)
 
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(event: MotionEvent): Boolean {
@@ -210,8 +239,9 @@ internal class WebtoonPanelOverlayView(context: Context) : View(context) {
                 if (!moved && (kotlin.math.abs(x - downX) > touchSlop || kotlin.math.abs(y - downY) > touchSlop)) {
                     moved = true
                 }
-                if (maxScroll() > 0f) {
-                    scrollY = (scrollY - dy).coerceIn(0f, maxScroll())
+                val max = maxScroll()
+                if (max > 0f) {
+                    scrollY = (scrollY - dy).coerceIn(0f, max)
                     invalidate()
                 }
                 lastY = y
