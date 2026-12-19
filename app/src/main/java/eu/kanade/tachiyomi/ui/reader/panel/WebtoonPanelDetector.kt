@@ -49,6 +49,10 @@ object WebtoonPanelDetector {
     private const val CROSS_PAGE_GAP_FACTOR = 2
     private const val WHITE_CHANNEL = 240
     private const val WHITE_ROW_RATIO = 0.985f
+    /** 页边裁白用的更严格空白行阈值：几乎整行都必须是浅色（允许少量压缩噪点），
+     *  避免把夹带气泡/线稿稀疏像素的白行误当页面留白裁掉。 */
+    private const val EDGE_WHITE_CHANNEL = 220
+    private const val EDGE_WHITE_ROW_RATIO = 0.995f
 
     data class Segment(
         val top: Float,
@@ -71,21 +75,28 @@ object WebtoonPanelDetector {
         }
         val row = IntArray(width)
         val whiteRows = BooleanArray(height)
+        val edgeWhiteRows = BooleanArray(height)
         for (y in 0 until height) {
             bitmap.getPixels(row, 0, width, 0, y, width, 1)
             var white = 0
+            var edgeWhite = 0
             for (pixel in row) {
                 val a = (pixel ushr 24) and 0xFF
                 val r = (pixel shr 16) and 0xFF
                 val g = (pixel shr 8) and 0xFF
                 val b = pixel and 0xFF
-                if (a < 128 || (r >= WHITE_CHANNEL && g >= WHITE_CHANNEL && b >= WHITE_CHANNEL)) {
+                val translucent = a < 128
+                if (translucent || (r >= WHITE_CHANNEL && g >= WHITE_CHANNEL && b >= WHITE_CHANNEL)) {
                     white++
+                }
+                if (translucent || (r >= EDGE_WHITE_CHANNEL && g >= EDGE_WHITE_CHANNEL && b >= EDGE_WHITE_CHANNEL)) {
+                    edgeWhite++
                 }
             }
             whiteRows[y] = white.toFloat() / width >= WHITE_ROW_RATIO
+            edgeWhiteRows[y] = edgeWhite.toFloat() / width >= EDGE_WHITE_ROW_RATIO
         }
-        return profileFromWhiteRows(pageIndex, height, whiteRows, MIN_GAP_PX)
+        return profileFromWhiteRows(pageIndex, height, whiteRows, MIN_GAP_PX, edgeWhiteRows)
     }
 
     fun profileFromWhiteRows(
@@ -93,27 +104,48 @@ object WebtoonPanelDetector {
         height: Int,
         whiteRows: BooleanArray,
         minGapPx: Int = MIN_GAP_PX,
+        edgeWhiteRows: BooleanArray = whiteRows,
     ): PageProfile {
         if (height <= 0 || whiteRows.isEmpty()) {
             return PageProfile(pageIndex, 0, 0, 0, emptyList())
         }
         var leading = 0
-        while (leading < height && whiteRows[leading]) leading++
+        while (leading < height && edgeWhiteRows[leading]) leading++
         if (leading >= height) {
             return PageProfile(pageIndex, height, height, height, emptyList())
         }
         var trailing = 0
-        while (trailing < height && whiteRows[height - 1 - trailing]) trailing++
+        while (trailing < height && edgeWhiteRows[height - 1 - trailing]) trailing++
         val contentEnd = height - trailing
+
+        // 严格白行（用于页边裁剪）与普通白行（用于内部间隔判断）在稀疏线稿行上可能不同：
+        // 页边那一小段夹带线稿的白行必须作为内容保留，否则跨页缝合处会少几行、气泡会被压扁。
+        var strictLeading = 0
+        while (strictLeading < height && whiteRows[strictLeading]) strictLeading++
+        var strictTrailing = 0
+        while (strictTrailing < height && whiteRows[height - 1 - strictTrailing]) strictTrailing++
+        val strictContentEnd = height - strictTrailing
 
         // 先找所有连续非白段，再把间隔 < minGapPx 的相邻段合并成同一个分镜。
         val runs = ArrayList<IntArray>()
         var y = leading
         while (y < contentEnd) {
-            while (y < contentEnd && whiteRows[y]) y++
+            while (
+                y < contentEnd &&
+                whiteRows[y] &&
+                y >= strictLeading &&
+                y < strictContentEnd
+            ) {
+                y++
+            }
             if (y >= contentEnd) break
             val start = y
-            while (y < contentEnd && !whiteRows[y]) y++
+            while (
+                y < contentEnd &&
+                (!whiteRows[y] || y < strictLeading || y >= strictContentEnd)
+            ) {
+                y++
+            }
             runs += intArrayOf(start, y)
         }
         val segments = ArrayList<Segment>()

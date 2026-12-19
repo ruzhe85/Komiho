@@ -79,6 +79,23 @@ class WebtoonPanelDetectorTest {
     }
 
     @Test
+    fun `sparse ink at page edge is not trimmed as white margin`() {
+        val height = 100
+        val whiteRows = BooleanArray(height) { true }
+        val edgeWhiteRows = BooleanArray(height) { true }
+        for (y in 20..80) {
+            whiteRows[y] = false
+            edgeWhiteRows[y] = false
+        }
+        // 第 19 行只有稀疏描边像素：普通白行判定为白，但空白行判定不是空白，必须保留。
+        whiteRows[19] = true
+        edgeWhiteRows[19] = false
+        val profile = WebtoonPanelDetector.profileFromWhiteRows(0, height, whiteRows, 24, edgeWhiteRows)
+        assertEquals(1, profile.segments.size)
+        assertEquals(0.19f, profile.segments.single().top, 0.001f)
+    }
+
+    @Test
     fun `blank page is skipped and does not create empty panel`() {
         val p0 = profile(0, listOf(0..99))
         val blank = profile(1, emptyList())
