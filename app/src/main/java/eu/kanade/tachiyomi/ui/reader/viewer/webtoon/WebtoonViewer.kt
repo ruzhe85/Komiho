@@ -1,5 +1,7 @@
 package eu.kanade.tachiyomi.ui.reader.viewer.webtoon
 
+import android.graphics.Bitmap
+import android.graphics.Color
 import android.graphics.PointF
 import android.animation.ValueAnimator
 import android.os.Build
@@ -20,9 +22,13 @@ import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.WebtoonLayoutManager
 import eu.kanade.tachiyomi.data.download.DownloadManager
 import eu.kanade.tachiyomi.ui.reader.ReaderActivity
+import eu.kanade.tachiyomi.ui.reader.loader.PageLoader
 import eu.kanade.tachiyomi.ui.reader.model.ChapterTransition
 import eu.kanade.tachiyomi.ui.reader.model.ReaderPage
 import eu.kanade.tachiyomi.ui.reader.model.ViewerChapters
+import eu.kanade.tachiyomi.ui.reader.panel.WebtoonPanel
+import eu.kanade.tachiyomi.ui.reader.panel.WebtoonPanelDetector
+import eu.kanade.tachiyomi.ui.reader.panel.WebtoonPanelImageLoader
 import eu.kanade.tachiyomi.ui.reader.setting.ReaderPreferences
 import eu.kanade.tachiyomi.ui.reader.viewer.Viewer
 import eu.kanade.tachiyomi.ui.reader.viewer.ViewerNavigation.NavigationRegion
@@ -31,7 +37,12 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.launchIn
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.launch
+import tachiyomi.core.common.util.lang.withIOContext
+import tachiyomi.core.common.util.lang.withUIContext
 import tachiyomi.core.common.util.system.logcat
 import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.get
@@ -50,6 +61,7 @@ class WebtoonViewer(
 ) : Viewer {
 
     val downloadManager: DownloadManager by injectLazy()
+    private val readerPreferences: ReaderPreferences by injectLazy()
 
     private val scope = MainScope()
 
@@ -71,6 +83,19 @@ class WebtoonViewer(
      * Frame containing the recycler view.
      */
     private val frame = WebtoonFrame(activity)
+
+    private val panelOverlay = WebtoonPanelOverlayView(activity)
+    private var panelModeActive = false
+    private var panelDetectJob: Job? = null
+    private var panelLoadJob: Job? = null
+    private var panelExtending = false
+    private var panelPages: List<ReaderPage> = emptyList()
+    private val panelProfiles = HashMap<Int, WebtoonPanelDetector.PageProfile>()
+    private var panelRangeStart = 0
+    private var panelRangeEnd = -1
+    private var panels: List<WebtoonPanel> = emptyList()
+    private var currentPanelIndex = -1
+    private var panelRenderBitmaps: List<Bitmap> = emptyList()
 
     /**
      * Configuration used by this viewer, like allow taps, or crop image borders.
@@ -282,6 +307,26 @@ class WebtoonViewer(
 
         frame.layoutParams = ViewGroup.LayoutParams(MATCH_PARENT, MATCH_PARENT)
         frame.addView(recycler)
+        panelOverlay.backgroundColorProvider = {
+            val theme = readerPreferences.readerTheme.get()
+            if (ReaderPreferences.ReaderTheme.paperStyleOf(theme) != null) {
+                Color.WHITE
+            } else {
+                when (theme) {
+                    ReaderPreferences.ReaderTheme.BLACK -> Color.BLACK
+                    ReaderPreferences.ReaderTheme.GRAY -> Color.rgb(0x20, 0x21, 0x25)
+                    else -> Color.WHITE
+                }
+            }
+        }
+        panelOverlay.onExit = { exitPanelModeFromOverlay() }
+        panelOverlay.onTap = { x, y -> handlePanelOverlayTap(x, y) }
+        frame.addView(panelOverlay, ViewGroup.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+
+        readerPreferences.panelReading.changes()
+            .distinctUntilChanged()
+            .onEach { enabled -> setPanelReadingEnabled(enabled) }
+            .launchIn(scope)
 
         // MihonSY fix: recompute the tap-scroll distance once the reader is actually
         // laid out — recycler.height is the real visible height (correct on tablets,
@@ -328,9 +373,282 @@ class WebtoonViewer(
      */
     override fun destroy() {
         scrollAnimator?.cancel()
+        stopPanelMode()
         super.destroy()
         scope.cancel()
     }
+
+    // region Komiho: 条漫分镜模式
+
+    private fun panelCropBorders(): Boolean =
+        (config.imageCropBorders && isContinuous) || (config.continuousCropBorders && !isContinuous)
+
+    private fun panelCropAggressive(): Boolean =
+        config.imageCropBordersAggressive && panelCropBorders()
+
+    private fun setPanelReadingEnabled(enabled: Boolean) {
+        if (enabled == panelModeActive) return
+        if (!enabled) {
+            val target = panels.getOrNull(currentPanelIndex)?.startPageIndex?.let { panelPages.getOrNull(it) }
+            stopPanelMode()
+            if (target != null) {
+                currentPage = target
+                moveToPage(target)
+            }
+            return
+        }
+        val pages = (currentPage as? ReaderPage)?.chapter?.pages
+            ?: adapter.items.filterIsInstance<ReaderPage>().firstOrNull()?.chapter?.pages
+            ?: return
+        val currentIndex = (currentPage as? ReaderPage)?.let { pages.indexOf(it) }?.takeIf { it >= 0 } ?: 0
+        startPanelMode(pages, currentIndex)
+    }
+
+    private fun startPanelMode(pages: List<ReaderPage>, currentIndex: Int) {
+        panelPages = pages
+        panelProfiles.clear()
+        panels = emptyList()
+        currentPanelIndex = -1
+        panelExtending = false
+        panelModeActive = true
+        frame.interactEnabled = false
+        recyclePanelBitmaps()
+        panelOverlay.showLoading()
+        panelRangeStart = max(0, currentIndex - 1)
+        panelRangeEnd = min(pages.lastIndex, currentIndex + 2)
+        panelDetectJob?.cancel()
+        panelLoadJob?.cancel()
+        panelDetectJob = scope.launch {
+            val cached = HashMap(panelProfiles)
+            val loaded = withIOContext { loadPanelProfiles(panelRangeStart, panelRangeEnd, cached) }
+            withUIContext {
+                if (!panelModeActive) return@withUIContext
+                panelProfiles.putAll(loaded)
+                panels = WebtoonPanelDetector.detect(panelProfiles.values.toList())
+                if (panels.isEmpty()) {
+                    stopPanelMode()
+                    readerPreferences.panelReading.set(false)
+                    return@withUIContext
+                }
+                val target = panels.indexOfFirst { panel ->
+                    panel.slices.any { it.pageIndex == currentIndex }
+                }.coerceAtLeast(0)
+                showWebtoonPanel(target)
+            }
+        }
+    }
+
+    private suspend fun loadPanelProfiles(
+        from: Int,
+        to: Int,
+        cached: Map<Int, WebtoonPanelDetector.PageProfile>,
+    ): Map<Int, WebtoonPanelDetector.PageProfile> {
+        val result = HashMap<Int, WebtoonPanelDetector.PageProfile>()
+        val loader = panelPages.firstOrNull()?.chapter?.pageLoader
+        val crop = panelCropBorders()
+        val aggressive = panelCropAggressive()
+        for (index in from..to) {
+            cached[index]?.let {
+                result[index] = it
+                continue
+            }
+            val page = panelPages.getOrNull(index) ?: continue
+            loadPageQuietly(loader, page)
+            val preview = WebtoonPanelImageLoader.loadPreview(page, crop, aggressive) ?: continue
+            try {
+                result[index] = WebtoonPanelDetector.profileFromBitmap(index, preview)
+            } finally {
+                runCatching { preview.recycle() }
+            }
+        }
+        return result
+    }
+
+    private fun showWebtoonPanel(index: Int) {
+        if (!panelModeActive || index !in panels.indices) return
+        currentPanelIndex = index
+        val panel = panels[index]
+        val startPageIndex = panel.startPageIndex
+        panelPages.getOrNull(startPageIndex)?.let { startPage ->
+            currentPage = startPage
+            activity.onPageSelected(startPage)
+        }
+        panelLoadJob?.cancel()
+        panelOverlay.showLoading()
+        recyclePanelBitmaps()
+        val crop = panelCropBorders()
+        val aggressive = panelCropAggressive()
+        panelLoadJob = scope.launch {
+            var render: List<WebtoonPanelRenderSlice> = emptyList()
+            var adopted = false
+            try {
+                render = withIOContext { loadPanelRenderSlices(panel, crop, aggressive) }
+                withUIContext {
+                    if (!panelModeActive || currentPanelIndex != index) return@withUIContext
+                    if (render.isEmpty()) {
+                        panelOverlay.showLoading()
+                        return@withUIContext
+                    }
+                    panelRenderBitmaps = render.map { it.bitmap }
+                    panelOverlay.showPanel(render)
+                    adopted = true
+                }
+            } finally {
+                if (!adopted) render.forEach { runCatching { it.bitmap.recycle() } }
+            }
+        }
+    }
+
+    private suspend fun loadPageQuietly(loader: PageLoader?, page: ReaderPage) {
+        try {
+            loader?.loadPage(page)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+        }
+    }
+
+    private suspend fun loadPanelRenderSlices(
+        panel: WebtoonPanel,
+        cropBorders: Boolean,
+        cropAggressive: Boolean,
+    ): List<WebtoonPanelRenderSlice> {
+        val loader = panelPages.firstOrNull()?.chapter?.pageLoader
+        val bitmaps = HashMap<Int, Bitmap?>()
+        for (slice in panel.slices) {
+            if (slice.pageIndex in bitmaps) continue
+            val page = panelPages.getOrNull(slice.pageIndex)
+            if (page == null) {
+                bitmaps[slice.pageIndex] = null
+                continue
+            }
+            loadPageQuietly(loader, page)
+            bitmaps[slice.pageIndex] = WebtoonPanelImageLoader.loadDisplayPage(page, cropBorders, cropAggressive)
+        }
+        val result = ArrayList<WebtoonPanelRenderSlice>()
+        for (slice in panel.slices) {
+            val bitmap = bitmaps[slice.pageIndex] ?: continue
+            if (bitmap.isRecycled || bitmap.width <= 0 || bitmap.height <= 0) continue
+            val src = android.graphics.RectF(
+                slice.left * bitmap.width,
+                slice.top * bitmap.height,
+                slice.right * bitmap.width,
+                slice.bottom * bitmap.height,
+            )
+            if (src.width() > 0f && src.height() > 0f) {
+                result += WebtoonPanelRenderSlice(bitmap, src)
+            }
+        }
+        // 未使用的位图回收，避免跨页面板部分页解码失败时泄漏。
+        val used = result.map { it.bitmap }.toSet()
+        bitmaps.values.forEach { bitmap ->
+            if (bitmap != null && bitmap !in used) runCatching { bitmap.recycle() }
+        }
+        return result
+    }
+
+    private fun recyclePanelBitmaps() {
+        panelRenderBitmaps.forEach { runCatching { it.recycle() } }
+        panelRenderBitmaps = emptyList()
+    }
+
+    private fun stopPanelMode() {
+        panelModeActive = false
+        panelExtending = false
+        frame.interactEnabled = true
+        panelDetectJob?.cancel()
+        panelDetectJob = null
+        panelLoadJob?.cancel()
+        panelLoadJob = null
+        panelOverlay.hide()
+        recyclePanelBitmaps()
+        panels = emptyList()
+        panelProfiles.clear()
+        currentPanelIndex = -1
+    }
+
+    private fun exitPanelModeFromOverlay() {
+        val target = panels.getOrNull(currentPanelIndex)?.startPageIndex?.let { panelPages.getOrNull(it) }
+        stopPanelMode()
+        if (target != null) {
+            currentPage = target
+            moveToPage(target)
+        }
+        readerPreferences.panelReading.set(false)
+    }
+
+    private fun handlePanelOverlayTap(x: Float, y: Float) {
+        if (!panelModeActive) return
+        val w = panelOverlay.width.coerceAtLeast(1)
+        val h = panelOverlay.height.coerceAtLeast(1)
+        when (config.navigator.getAction(PointF(x / w, y / h))) {
+            NavigationRegion.MENU -> activity.toggleMenu()
+            NavigationRegion.NEXT, NavigationRegion.RIGHT -> nextWebtoonPanel()
+            NavigationRegion.PREV, NavigationRegion.LEFT -> prevWebtoonPanel()
+        }
+    }
+
+    private fun nextWebtoonPanel() {
+        if (!panelModeActive || panelExtending) return
+        if (currentPanelIndex in 0 until panels.lastIndex) {
+            showWebtoonPanel(currentPanelIndex + 1)
+            return
+        }
+        if (panelRangeEnd < panelPages.lastIndex) extendPanelRange(forward = true)
+    }
+
+    private fun prevWebtoonPanel() {
+        if (!panelModeActive || panelExtending) return
+        if (currentPanelIndex > 0) {
+            showWebtoonPanel(currentPanelIndex - 1)
+            return
+        }
+        if (panelRangeStart > 0) extendPanelRange(forward = false)
+    }
+
+    private fun extendPanelRange(forward: Boolean) {
+        if (panelExtending || panelPages.isEmpty()) return
+        val newStart = if (forward) panelRangeStart else max(0, panelRangeStart - 2)
+        val newEnd = if (forward) min(panelPages.lastIndex, panelRangeEnd + 2) else panelRangeEnd
+        if (newStart == panelRangeStart && newEnd == panelRangeEnd) return
+        val oldFirst = panels.getOrNull(currentPanelIndex)?.slices?.firstOrNull()
+        val oldCurrentIndex = currentPanelIndex
+        panelExtending = true
+        panelDetectJob?.cancel()
+        panelDetectJob = scope.launch {
+            try {
+                val cached = HashMap(panelProfiles)
+                val loaded = withIOContext { loadPanelProfiles(newStart, newEnd, cached) }
+                withUIContext {
+                    if (!panelModeActive) return@withUIContext
+                    panelProfiles.putAll(loaded)
+                    panelRangeStart = newStart
+                    panelRangeEnd = newEnd
+                    panels = WebtoonPanelDetector.detect(panelProfiles.values.toList())
+                    val matched = if (oldFirst != null) {
+                        panels.indexOfFirst { panel ->
+                            val first = panel.slices.firstOrNull()
+                            first != null &&
+                                first.pageIndex == oldFirst.pageIndex &&
+                                kotlin.math.abs(first.top - oldFirst.top) < 0.002f
+                        }
+                    } else {
+                        -1
+                    }
+                    val base = if (matched >= 0) matched else oldCurrentIndex.coerceIn(0, panels.lastIndex.coerceAtLeast(0))
+                    val target = if (forward) base + 1 else base - 1
+                    if (target in panels.indices) {
+                        showWebtoonPanel(target)
+                    } else if (base in panels.indices) {
+                        currentPanelIndex = base
+                    }
+                }
+            } finally {
+                withUIContext { panelExtending = false }
+            }
+        }
+    }
+    // endregion
 
     /**
      * Called from the RecyclerView listener when a [page] is marked as active. It notifies the
@@ -380,6 +698,13 @@ class WebtoonViewer(
             moveToPage(pages[min(chapters.currChapter.requestedPage, pages.lastIndex)])
             recycler.isVisible = true
         }
+        if (readerPreferences.panelReading.get() && !panelModeActive) {
+            recycler.post {
+                if (!panelModeActive && readerPreferences.panelReading.get()) {
+                    setPanelReadingEnabled(true)
+                }
+            }
+        }
     }
 
     /**
@@ -398,6 +723,7 @@ class WebtoonViewer(
     }
 
     fun onScrolled(pos: Int? = null) {
+        if (panelModeActive) return
         val position = pos ?: layoutManager.findLastEndVisibleItemPosition()
         val item = adapter.items.getOrNull(position)
         val allowPreload = checkAllowPreload(item as? ReaderPage)

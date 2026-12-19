@@ -143,7 +143,11 @@ fun ReaderBottomBar(
 
         if (
             ReaderBottomButton.PanelReading.isIn(enabledButtons) &&
-            ReadingMode.isPagerType(currentReadingMode.flagValue)
+            (
+                (ReadingMode.isPagerType(currentReadingMode.flagValue) && currentReadingMode != ReadingMode.VERTICAL) ||
+                    currentReadingMode == ReadingMode.WEBTOON ||
+                    currentReadingMode == ReadingMode.CONTINUOUS_VERTICAL
+                )
         ) {
             IconButton(onClick = onTogglePanelReading) {
                 Icon(

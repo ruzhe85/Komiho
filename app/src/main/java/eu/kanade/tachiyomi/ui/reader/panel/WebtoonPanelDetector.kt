@@ -1,0 +1,185 @@
+package eu.kanade.tachiyomi.ui.reader.panel
+
+import android.graphics.Bitmap
+
+/**
+ * 条漫分镜切片：一页中的一段内容区域，坐标归一化到该页。
+ * 一个跨页分镜会包含多页的切片。
+ */
+data class WebtoonPanelSlice(
+    val pageIndex: Int,
+    val top: Float,
+    val bottom: Float,
+    val left: Float = 0f,
+    val right: Float = 1f,
+)
+
+/** 条漫逻辑分镜，按从上到下排列；允许跨越相邻页面。 */
+data class WebtoonPanel(
+    val slices: List<WebtoonPanelSlice>,
+) {
+    val startPageIndex: Int get() = slices.first().pageIndex
+    val endPageIndex: Int get() = slices.last().pageIndex
+}
+
+/**
+ * 条漫白色间隔检测器。
+ *
+ * 条漫的分镜之间通常有一整段贯穿整行的白色间隔。这里只做纯行级判断：
+ * - 一行中几乎全部像素接近白色 = 白色行；
+ * - 连续足够长的白色行 = 分镜间隔；
+ * - 每页先提取内容段落以及页首/页尾白边，再跨页合并：
+ *   上一页页尾白边 + 下一页页首白边 不足阈值 → 同一个分镜跨页；
+ *   达到阈值 → 真正的分镜间隔。
+ */
+object WebtoonPanelDetector {
+
+    /** 预览图统一缩放到这个宽度后再检测，行高阈值以该宽度为基准。 */
+    const val PREVIEW_WIDTH = 360
+
+    /** 分数间隔最小高度（预览图像素）。约 6.7% 预览宽度的一整段白。 */
+    const val MIN_GAP_PX = 24
+
+    private const val MIN_PANEL_PX = 6
+    /** 跨页分镜最多合并页数；避免整章没有白色间隔时把所有页合成一个超大分镜。 */
+    private const val MAX_CROSS_PAGE_SLICES = 2
+    private const val WHITE_CHANNEL = 240
+    private const val WHITE_ROW_RATIO = 0.985f
+
+    data class Segment(
+        val top: Float,
+        val bottom: Float,
+    )
+
+    data class PageProfile(
+        val pageIndex: Int,
+        val height: Int,
+        val leadingWhiteRows: Int,
+        val trailingWhiteRows: Int,
+        val segments: List<Segment>,
+    )
+
+    fun profileFromBitmap(pageIndex: Int, bitmap: Bitmap): PageProfile {
+        val width = bitmap.width
+        val height = bitmap.height
+        if (width <= 0 || height <= 0) {
+            return PageProfile(pageIndex, 0, 0, 0, emptyList())
+        }
+        val row = IntArray(width)
+        val whiteRows = BooleanArray(height)
+        for (y in 0 until height) {
+            bitmap.getPixels(row, 0, width, 0, y, width, 1)
+            var white = 0
+            for (pixel in row) {
+                val a = (pixel ushr 24) and 0xFF
+                val r = (pixel shr 16) and 0xFF
+                val g = (pixel shr 8) and 0xFF
+                val b = pixel and 0xFF
+                if (a < 128 || (r >= WHITE_CHANNEL && g >= WHITE_CHANNEL && b >= WHITE_CHANNEL)) {
+                    white++
+                }
+            }
+            whiteRows[y] = white.toFloat() / width >= WHITE_ROW_RATIO
+        }
+        return profileFromWhiteRows(pageIndex, height, whiteRows, MIN_GAP_PX)
+    }
+
+    fun profileFromWhiteRows(
+        pageIndex: Int,
+        height: Int,
+        whiteRows: BooleanArray,
+        minGapPx: Int = MIN_GAP_PX,
+    ): PageProfile {
+        if (height <= 0 || whiteRows.isEmpty()) {
+            return PageProfile(pageIndex, 0, 0, 0, emptyList())
+        }
+        var leading = 0
+        while (leading < height && whiteRows[leading]) leading++
+        if (leading >= height) {
+            return PageProfile(pageIndex, height, height, height, emptyList())
+        }
+        var trailing = 0
+        while (trailing < height && whiteRows[height - 1 - trailing]) trailing++
+        val contentEnd = height - trailing
+
+        // 先找所有连续非白段，再把间隔 < minGapPx 的相邻段合并成同一个分镜。
+        val runs = ArrayList<IntArray>()
+        var y = leading
+        while (y < contentEnd) {
+            while (y < contentEnd && whiteRows[y]) y++
+            if (y >= contentEnd) break
+            val start = y
+            while (y < contentEnd && !whiteRows[y]) y++
+            runs += intArrayOf(start, y)
+        }
+        val segments = ArrayList<Segment>()
+        var index = 0
+        while (index < runs.size) {
+            var start = runs[index][0]
+            var end = runs[index][1]
+            var next = index + 1
+            while (next < runs.size && runs[next][0] - end < minGapPx) {
+                end = runs[next][1]
+                next++
+            }
+            if (end - start >= MIN_PANEL_PX) {
+                segments += Segment(start.toFloat() / height, end.toFloat() / height)
+            }
+            index = next
+        }
+        return PageProfile(
+            pageIndex = pageIndex,
+            height = height,
+            leadingWhiteRows = leading,
+            trailingWhiteRows = trailing,
+            segments = segments,
+        )
+    }
+
+    /**
+     * 把多页的 [PageProfile] 合并为连续逻辑分镜。
+     * 页缝处累加「上一页页尾白 + 下一页页首白」，不足阈值就合并为同一个分镜。
+     */
+    fun detect(
+        profiles: List<PageProfile>,
+        minGapPx: Int = MIN_GAP_PX,
+    ): List<WebtoonPanel> {
+        val ordered = profiles.sortedBy { it.pageIndex }
+        val result = ArrayList<MutableList<WebtoonPanelSlice>>()
+        var previousPanel: MutableList<WebtoonPanelSlice>? = null
+        var previousTrailingWhite = Int.MAX_VALUE / 2
+        var previousPageIndex = Int.MIN_VALUE
+
+        for (profile in ordered) {
+            if (profile.segments.isEmpty()) {
+                // 全白/解码失败页：不生成空分镜，并断开跨页合并链。
+                previousPanel = null
+                previousTrailingWhite = profile.trailingWhiteRows
+                previousPageIndex = profile.pageIndex
+                continue
+            }
+            profile.segments.forEachIndexed { index, segment ->
+                val slice = WebtoonPanelSlice(
+                    pageIndex = profile.pageIndex,
+                    top = segment.top,
+                    bottom = segment.bottom,
+                )
+                val canMerge = index == 0 &&
+                    previousPanel != null &&
+                    previousPanel!!.size < MAX_CROSS_PAGE_SLICES &&
+                    previousPageIndex == profile.pageIndex - 1 &&
+                    previousTrailingWhite + profile.leadingWhiteRows < minGapPx
+                if (canMerge) {
+                    previousPanel!!.add(slice)
+                } else {
+                    val panel = mutableListOf(slice)
+                    result += panel
+                    previousPanel = panel
+                }
+            }
+            previousTrailingWhite = profile.trailingWhiteRows
+            previousPageIndex = profile.pageIndex
+        }
+        return result.map { WebtoonPanel(it) }
+    }
+}

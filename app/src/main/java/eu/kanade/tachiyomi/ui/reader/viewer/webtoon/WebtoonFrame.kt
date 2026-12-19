@@ -39,6 +39,9 @@ class WebtoonFrame(context: Context) : FrameLayout(context) {
             recycler?.zoomOutDisabled = value
         }
 
+    /** 分镜浮层显示时关闭条漫自身的缩放/惯性手势，避免隐藏的 recycler 被同时操作。 */
+    var interactEnabled = true
+
     /**
      * Recycler view added in this frame.
      */
@@ -49,6 +52,7 @@ class WebtoonFrame(context: Context) : FrameLayout(context) {
      * Dispatches a touch event to the detectors.
      */
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+        if (!interactEnabled) return super.dispatchTouchEvent(ev)
         scaleDetector.onTouchEvent(ev)
         flingDetector.onTouchEvent(ev)
 

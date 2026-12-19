@@ -1,0 +1,79 @@
+package eu.kanade.tachiyomi.ui.reader.panel
+
+import android.graphics.Bitmap
+import eu.kanade.tachiyomi.data.coil.TachiyomiImageDecoder
+import eu.kanade.tachiyomi.ui.reader.model.ReaderPage
+import tachiyomi.decoder.ImageDecoder
+import java.io.ByteArrayInputStream
+import kotlin.math.max
+
+/** 条漫分镜检测/卡片显示用的页面解码器；与页漫卡片一样统一走 displayProfile 与裁边参数。 */
+object WebtoonPanelImageLoader {
+
+    private const val PREVIEW_MAX_SAMPLE_EDGE = 4096
+    private const val DISPLAY_MAX_EDGE = 1920
+
+    fun loadPreview(
+        page: ReaderPage,
+        cropBorders: Boolean,
+        cropBordersAggressive: Boolean,
+    ): Bitmap? = runCatching {
+        val bytes = readBytes(page) ?: return@runCatching null
+        val decoder = ImageDecoder.newInstance(
+            ByteArrayInputStream(bytes),
+            cropBorders,
+            cropBorders && cropBordersAggressive,
+            TachiyomiImageDecoder.displayProfile,
+        ) ?: return@runCatching null
+        try {
+            if (decoder.width <= 0 || decoder.height <= 0) return@runCatching null
+            var sampleSize = 1
+            while (decoder.width / sampleSize > WebtoonPanelDetector.PREVIEW_WIDTH * 2 ||
+                max(decoder.width, decoder.height) / sampleSize > PREVIEW_MAX_SAMPLE_EDGE
+            ) {
+                sampleSize *= 2
+            }
+            val decoded = decoder.decode(sampleSize = sampleSize) ?: return@runCatching null
+            val targetWidth = WebtoonPanelDetector.PREVIEW_WIDTH
+            if (decoded.width == targetWidth) {
+                decoded
+            } else {
+                val targetHeight = max(1, (decoded.height.toLong() * targetWidth / decoded.width).toInt())
+                val scaled = Bitmap.createScaledBitmap(decoded, targetWidth, targetHeight, true)
+                if (scaled !== decoded) decoded.recycle()
+                scaled
+            }
+        } finally {
+            runCatching { decoder.recycle() }
+        }
+    }.getOrNull()
+
+    fun loadDisplayPage(
+        page: ReaderPage,
+        cropBorders: Boolean,
+        cropBordersAggressive: Boolean,
+    ): Bitmap? = runCatching {
+        val bytes = readBytes(page) ?: return@runCatching null
+        val decoder = ImageDecoder.newInstance(
+            ByteArrayInputStream(bytes),
+            cropBorders,
+            cropBorders && cropBordersAggressive,
+            TachiyomiImageDecoder.displayProfile,
+        ) ?: return@runCatching null
+        try {
+            if (decoder.width <= 0 || decoder.height <= 0) return@runCatching null
+            var sampleSize = 1
+            while (max(decoder.width, decoder.height) / sampleSize > DISPLAY_MAX_EDGE) {
+                sampleSize *= 2
+            }
+            decoder.decode(sampleSize = sampleSize)
+        } finally {
+            runCatching { decoder.recycle() }
+        }
+    }.getOrNull()
+
+    private fun readBytes(page: ReaderPage): ByteArray? {
+        val streamFn = page.stream ?: return null
+        return streamFn().use { it.readBytes() }
+    }
+}
