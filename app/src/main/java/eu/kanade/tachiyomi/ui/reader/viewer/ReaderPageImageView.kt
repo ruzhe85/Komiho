@@ -84,6 +84,11 @@ open class ReaderPageImageView @JvmOverloads constructor(
     // enhancement applies everywhere.
 
     private var pageView: View? = null
+
+    /** 当前真正交给 SSIV 显示的位图（Coil 增强后的最终图）；供条漫分镜复用，不归调用方回收。 */
+    private var currentDisplayedBitmap: Bitmap? = null
+
+    fun displayedBitmap(): Bitmap? = currentDisplayedBitmap?.takeIf { !it.isRecycled }
     private val panelSelectionOverlay = PanelSelectionOverlayView(context)
     private val panelCardOverlay = PanelCardOverlayView(context)
 
@@ -441,6 +446,7 @@ open class ReaderPageImageView @JvmOverloads constructor(
 
     fun setImage(drawable: Drawable, config: Config) {
         this.config = config
+        currentDisplayedBitmap = (drawable as? BitmapDrawable)?.bitmap
         // MihonSY: hide any leftover enhancement status from the previous image.
         enhanceStatusView?.visibility = View.GONE
         if (drawable is Animatable) {
@@ -455,6 +461,7 @@ open class ReaderPageImageView @JvmOverloads constructor(
     fun setImage(source: BufferedSource, isAnimated: Boolean, config: Config, skipEnhance: Boolean = false) {
         this.config = config
         this.skipEnhance = skipEnhance
+        currentDisplayedBitmap = null
         // Komiho 诊断：记下「发起显示」的时刻，首帧回调时打一行耗时 —— 「某页特别卡」时用来
         // 分清是解码慢（耗时在大头）还是绘制卡（耗时很小但掉帧），也能看出同一页被重复 setImage。
         showStartedAt = android.os.SystemClock.uptimeMillis()
@@ -474,12 +481,15 @@ open class ReaderPageImageView @JvmOverloads constructor(
         }
     }
 
-    fun recycle() = pageView?.let {
-        when (it) {
-            is SubsamplingScaleImageView -> it.recycle()
-            is AppCompatImageView -> it.dispose()
+    fun recycle() {
+        currentDisplayedBitmap = null
+        pageView?.let {
+            when (it) {
+                is SubsamplingScaleImageView -> it.recycle()
+                is AppCompatImageView -> it.dispose()
+            }
+            it.isVisible = false
         }
-        it.isVisible = false
     }
 
     // MihonSY -->
@@ -720,6 +730,7 @@ open class ReaderPageImageView @JvmOverloads constructor(
 
         when (data) {
             is BitmapDrawable -> {
+                currentDisplayedBitmap = data.bitmap
                 setImage(ImageSource.bitmap(data.bitmap))
                 isVisible = true
             }
@@ -808,6 +819,7 @@ open class ReaderPageImageView @JvmOverloads constructor(
                     .target(
                         onSuccess = { result ->
                             val image = result as BitmapImage
+                            currentDisplayedBitmap = image.bitmap
                             setImage(ImageSource.bitmap(image.bitmap))
                             isVisible = true
                             // Komiho: webtoon 条目是 WRAP_CONTENT，NPU 增强是同步解码，

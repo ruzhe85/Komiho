@@ -289,6 +289,11 @@ private fun ColumnScope.WebtoonViewerSettings(screenModel: ReaderSettingsScreenM
 
     HeadingItem(MR.strings.webtoon_viewer)
 
+    CheckboxItem(
+        label = stringResource(MR.strings.pref_webtoon_panel_reading),
+        pref = screenModel.preferences.webtoonPanelReading,
+    )
+
     val navigationModeWebtoon by screenModel.preferences.navigationModeWebtoon.collectAsState()
     val webtoonNavInverted by screenModel.preferences.webtoonNavInverted.collectAsState()
     TapZonesItems(

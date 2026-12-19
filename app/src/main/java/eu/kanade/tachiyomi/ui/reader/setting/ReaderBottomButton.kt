@@ -15,7 +15,8 @@ enum class ReaderBottomButton(val value: String, val stringRes: StringResource) 
     CropBordersContinuesVertical("cbc", SYMR.strings.pref_crop_borders_continuous_vertical),
     CropBordersWebtoon("cbw", SYMR.strings.pref_crop_borders_webtoon),
     PageLayout("pl", SYMR.strings.page_layout),
-    PanelReading("pr", MR.strings.pref_panel_reading),
+    PanelReadingPager("pr", MR.strings.pref_panel_reading),
+    PanelReadingWebtoon("wpr", MR.strings.pref_webtoon_panel_reading),
     ;
 
     fun isIn(buttons: Collection<String>) = value in buttons
@@ -26,7 +27,8 @@ enum class ReaderBottomButton(val value: String, val stringRes: StringResource) 
             CropBordersPager,
             CropBordersContinuesVertical,
             PageLayout,
-            PanelReading,
+            PanelReadingPager,
+            PanelReadingWebtoon,
         ).map { it.value }.toSet()
     }
 }

@@ -194,6 +194,12 @@ class ReaderPreferences(
         false,
     )
 
+    /** Komiho: 条漫分镜阅读（独立于页漫分镜开关）：按白色间隔切分条漫，逐格阅读。 */
+    val webtoonPanelReading: Preference<Boolean> = preferenceStore.getBoolean(
+        "pref_webtoon_panel_reading_test",
+        false,
+    )
+
     /** Komiho: 分镜排列策略（0 = 自动 / 1 = 普通页漫逐行 / 2 = 四格竖列）。 */
     val panelOrderingMode: Preference<Int> = preferenceStore.getInt(
         "pref_panel_ordering_mode",
@@ -590,15 +596,24 @@ class ReaderPreferences(
     val readerBottomButtons: Preference<Set<String>> = preferenceStore.getStringSet("reader_bottom_buttons", ReaderBottomButton.BUTTONS_DEFAULTS)
 
     private val panelReadingButtonAdded: Preference<Boolean> = preferenceStore.getBoolean("pref_panel_reading_button_added", false)
+    private val webtoonPanelReadingButtonAdded: Preference<Boolean> =
+        preferenceStore.getBoolean("pref_webtoon_panel_reading_button_added", false)
 
     init {
         // 老版本已保存的自定义底部按钮集合不会自动包含新按钮；一次性补入，之后用户仍可自行关闭。
         if (!panelReadingButtonAdded.get()) {
             val current = readerBottomButtons.get()
-            if (ReaderBottomButton.PanelReading.value !in current) {
-                readerBottomButtons.set(current + ReaderBottomButton.PanelReading.value)
+            if (ReaderBottomButton.PanelReadingPager.value !in current) {
+                readerBottomButtons.set(current + ReaderBottomButton.PanelReadingPager.value)
             }
             panelReadingButtonAdded.set(true)
+        }
+        if (!webtoonPanelReadingButtonAdded.get()) {
+            val current = readerBottomButtons.get()
+            if (ReaderBottomButton.PanelReadingWebtoon.value !in current) {
+                readerBottomButtons.set(current + ReaderBottomButton.PanelReadingWebtoon.value)
+            }
+            webtoonPanelReadingButtonAdded.set(true)
         }
     }
 

@@ -13,6 +13,17 @@ object WebtoonPanelImageLoader {
     private const val PREVIEW_MAX_SAMPLE_EDGE = 4096
     private const val DISPLAY_MAX_EDGE = 1920
 
+    /** 把已解码的最终位图（如超分图）缩成白边检测用的预览图；宽高不足时原样返回。 */
+    fun scalePreview(bitmap: Bitmap): Bitmap? {
+        if (bitmap.isRecycled || bitmap.width <= 0 || bitmap.height <= 0) return null
+        val targetWidth = WebtoonPanelDetector.PREVIEW_WIDTH
+        if (bitmap.width == targetWidth) return bitmap
+        val targetHeight = max(1, (bitmap.height.toLong() * targetWidth / bitmap.width).toInt())
+        return runCatching {
+            Bitmap.createScaledBitmap(bitmap, targetWidth, targetHeight, true)
+        }.getOrNull()
+    }
+
     fun loadPreview(
         page: ReaderPage,
         cropBorders: Boolean,

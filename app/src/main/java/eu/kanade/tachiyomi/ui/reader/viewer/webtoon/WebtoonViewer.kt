@@ -21,8 +21,8 @@ import androidx.recyclerview.widget.RecyclerView
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.WebtoonLayoutManager
 import eu.kanade.tachiyomi.data.download.DownloadManager
+import eu.kanade.tachiyomi.source.model.Page
 import eu.kanade.tachiyomi.ui.reader.ReaderActivity
-import eu.kanade.tachiyomi.ui.reader.loader.PageLoader
 import eu.kanade.tachiyomi.ui.reader.model.ChapterTransition
 import eu.kanade.tachiyomi.ui.reader.model.ReaderPage
 import eu.kanade.tachiyomi.ui.reader.model.ViewerChapters
@@ -33,14 +33,18 @@ import eu.kanade.tachiyomi.ui.reader.setting.ReaderPreferences
 import eu.kanade.tachiyomi.ui.reader.viewer.Viewer
 import eu.kanade.tachiyomi.ui.reader.viewer.ViewerNavigation.NavigationRegion
 import eu.kanade.tachiyomi.util.system.EinkMotion
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import tachiyomi.core.common.util.lang.withIOContext
 import tachiyomi.core.common.util.lang.withUIContext
 import tachiyomi.core.common.util.system.logcat
@@ -323,7 +327,7 @@ class WebtoonViewer(
         panelOverlay.onTap = { x, y -> handlePanelOverlayTap(x, y) }
         frame.addView(panelOverlay, ViewGroup.LayoutParams(MATCH_PARENT, MATCH_PARENT))
 
-        readerPreferences.panelReading.changes()
+        readerPreferences.webtoonPanelReading.changes()
             .distinctUntilChanged()
             .onEach { enabled -> setPanelReadingEnabled(enabled) }
             .launchIn(scope)
@@ -412,6 +416,7 @@ class WebtoonViewer(
         panelExtending = false
         panelModeActive = true
         frame.interactEnabled = false
+        recycler.suppressLayout(true)
         recyclePanelBitmaps()
         panelOverlay.showLoading()
         panelRangeStart = max(0, currentIndex - 1)
@@ -427,7 +432,7 @@ class WebtoonViewer(
                 panels = WebtoonPanelDetector.detect(panelProfiles.values.toList())
                 if (panels.isEmpty()) {
                     stopPanelMode()
-                    readerPreferences.panelReading.set(false)
+                    readerPreferences.webtoonPanelReading.set(false)
                     return@withUIContext
                 }
                 val target = panels.indexOfFirst { panel ->
@@ -444,7 +449,6 @@ class WebtoonViewer(
         cached: Map<Int, WebtoonPanelDetector.PageProfile>,
     ): Map<Int, WebtoonPanelDetector.PageProfile> {
         val result = HashMap<Int, WebtoonPanelDetector.PageProfile>()
-        val loader = panelPages.firstOrNull()?.chapter?.pageLoader
         val crop = panelCropBorders()
         val aggressive = panelCropAggressive()
         for (index in from..to) {
@@ -453,7 +457,20 @@ class WebtoonViewer(
                 continue
             }
             val page = panelPages.getOrNull(index) ?: continue
-            loadPageQuietly(loader, page)
+            // 优先复用 holder 已超分/已显示的内存位图，不再重复解码原图。
+            val enhanced = awaitDisplayedBitmap(page)
+            if (enhanced != null) {
+                val preview = WebtoonPanelImageLoader.scalePreview(enhanced)
+                if (preview != null) {
+                    try {
+                        result[index] = WebtoonPanelDetector.profileFromBitmap(index, preview)
+                    } finally {
+                        if (preview !== enhanced) runCatching { preview.recycle() }
+                    }
+                    continue
+                }
+            }
+            if (!ensurePageReady(page)) continue
             val preview = WebtoonPanelImageLoader.loadPreview(page, crop, aggressive) ?: continue
             try {
                 result[index] = WebtoonPanelDetector.profileFromBitmap(index, preview)
@@ -489,22 +506,66 @@ class WebtoonViewer(
                         panelOverlay.showLoading()
                         return@withUIContext
                     }
-                    panelRenderBitmaps = render.map { it.bitmap }
+                    panelRenderBitmaps = render.filter { it.owned }.map { it.bitmap }
                     panelOverlay.showPanel(render)
                     adopted = true
                 }
             } finally {
-                if (!adopted) render.forEach { runCatching { it.bitmap.recycle() } }
+                if (!adopted) {
+                    render.forEach { slice ->
+                        if (slice.owned) runCatching { slice.bitmap.recycle() }
+                    }
+                }
             }
         }
     }
 
-    private suspend fun loadPageQuietly(loader: PageLoader?, page: ReaderPage) {
-        try {
-            loader?.loadPage(page)
-        } catch (e: kotlinx.coroutines.CancellationException) {
-            throw e
-        } catch (_: Throwable) {
+    private fun pageHolder(page: ReaderPage): WebtoonPageHolder? {
+        val position = adapter.items.indexOf(page)
+        if (position < 0) return null
+        return recycler.findViewHolderForAdapterPosition(position) as? WebtoonPageHolder
+    }
+
+    /**
+     * 等待 holder 产出最终显示位图（开启超分时为超分后的图）。
+     * 已在内存立即返回；无 holder 或未开超分返回 null，由调用方走原图兜底。
+     */
+    private suspend fun currentDisplayedBitmap(page: ReaderPage): Bitmap? =
+        withContext(Dispatchers.Main) { pageHolder(page)?.displayedBitmap() }
+
+    private suspend fun awaitDisplayedBitmap(page: ReaderPage): Bitmap? {
+        currentDisplayedBitmap(page)?.let { return it }
+        if (readerPreferences.enhancementMode.get() == 0) return null
+        if (withContext(Dispatchers.Main) { pageHolder(page) } == null) return null
+        return withTimeoutOrNull(PANEL_PAGE_LOAD_TIMEOUT_MS) {
+            while (panelModeActive) {
+                currentDisplayedBitmap(page)?.let { return@withTimeoutOrNull it }
+                if (page.status is Page.State.Error) return@withTimeoutOrNull null
+                delay(40)
+            }
+            null
+        }
+    }
+
+    /**
+     * 触发页面加载并等待现有状态流变为 Ready。
+     * HttpPageLoader.loadPage() 是永不返回的挂起函数（靠状态流驱动），不能直接 await。
+     */
+    private suspend fun ensurePageReady(page: ReaderPage): Boolean {
+        if (page.status == Page.State.Ready && page.stream != null) return true
+        val loader = page.chapter.pageLoader ?: return false
+        val loadJob = scope.launch(Dispatchers.IO) {
+            runCatching { loader.loadPage(page) }
+        }
+        return try {
+            val result = withTimeoutOrNull(PANEL_PAGE_LOAD_TIMEOUT_MS) {
+                page.statusFlow.first { state ->
+                    (state == Page.State.Ready && page.stream != null) || state is Page.State.Error
+                }
+            }
+            result == Page.State.Ready && page.stream != null
+        } finally {
+            loadJob.cancel()
         }
     }
 
@@ -513,8 +574,8 @@ class WebtoonViewer(
         cropBorders: Boolean,
         cropAggressive: Boolean,
     ): List<WebtoonPanelRenderSlice> {
-        val loader = panelPages.firstOrNull()?.chapter?.pageLoader
         val bitmaps = HashMap<Int, Bitmap?>()
+        val owned = HashMap<Int, Boolean>()
         for (slice in panel.slices) {
             if (slice.pageIndex in bitmaps) continue
             val page = panelPages.getOrNull(slice.pageIndex)
@@ -522,8 +583,19 @@ class WebtoonViewer(
                 bitmaps[slice.pageIndex] = null
                 continue
             }
-            loadPageQuietly(loader, page)
-            bitmaps[slice.pageIndex] = WebtoonPanelImageLoader.loadDisplayPage(page, cropBorders, cropAggressive)
+            val enhanced = awaitDisplayedBitmap(page)
+            if (enhanced != null && !enhanced.isRecycled) {
+                bitmaps[slice.pageIndex] = enhanced
+                owned[slice.pageIndex] = false
+                continue
+            }
+            if (!ensurePageReady(page)) {
+                bitmaps[slice.pageIndex] = null
+                continue
+            }
+            val raw = WebtoonPanelImageLoader.loadDisplayPage(page, cropBorders, cropAggressive)
+            bitmaps[slice.pageIndex] = raw
+            owned[slice.pageIndex] = true
         }
         val result = ArrayList<WebtoonPanelRenderSlice>()
         for (slice in panel.slices) {
@@ -536,13 +608,19 @@ class WebtoonViewer(
                 slice.bottom * bitmap.height,
             )
             if (src.width() > 0f && src.height() > 0f) {
-                result += WebtoonPanelRenderSlice(bitmap, src)
+                result += WebtoonPanelRenderSlice(
+                    bitmap = bitmap,
+                    src = src,
+                    owned = owned[slice.pageIndex] ?: true,
+                )
             }
         }
-        // 未使用的位图回收，避免跨页面板部分页解码失败时泄漏。
+        // 未使用的临时位图回收；复用自 holder 的超分位图不能回收。
         val used = result.map { it.bitmap }.toSet()
-        bitmaps.values.forEach { bitmap ->
-            if (bitmap != null && bitmap !in used) runCatching { bitmap.recycle() }
+        bitmaps.forEach { (pageIndex, bitmap) ->
+            if (bitmap != null && bitmap !in used && owned[pageIndex] == true) {
+                runCatching { bitmap.recycle() }
+            }
         }
         return result
     }
@@ -556,6 +634,7 @@ class WebtoonViewer(
         panelModeActive = false
         panelExtending = false
         frame.interactEnabled = true
+        recycler.suppressLayout(false)
         panelDetectJob?.cancel()
         panelDetectJob = null
         panelLoadJob?.cancel()
@@ -574,7 +653,7 @@ class WebtoonViewer(
             currentPage = target
             moveToPage(target)
         }
-        readerPreferences.panelReading.set(false)
+        readerPreferences.webtoonPanelReading.set(false)
     }
 
     private fun handlePanelOverlayTap(x: Float, y: Float) {
@@ -698,9 +777,9 @@ class WebtoonViewer(
             moveToPage(pages[min(chapters.currChapter.requestedPage, pages.lastIndex)])
             recycler.isVisible = true
         }
-        if (readerPreferences.panelReading.get() && !panelModeActive) {
+        if (readerPreferences.webtoonPanelReading.get() && !panelModeActive) {
             recycler.post {
-                if (!panelModeActive && readerPreferences.panelReading.get()) {
+                if (!panelModeActive && readerPreferences.webtoonPanelReading.get()) {
                     setPanelReadingEnabled(true)
                 }
             }
@@ -1021,3 +1100,6 @@ private const val EASE_OUT_DURATION_MAX_MS = 2000L
 // （300ms），双击的第二击按下必然落在此窗口内；取 350ms 留余量，超过即视为
 // 陈旧快照丢弃（如间隔较久的后续双击，不再回滚第一次的翻页）。
 private const val DOUBLE_TAP_ROLLBACK_WINDOW_MS = 350L
+
+/** 条漫分镜按需加载相邻页的等待上限，避免网络/解码异常时永远停在“检测分镜”。 */
+private const val PANEL_PAGE_LOAD_TIMEOUT_MS = 15_000L

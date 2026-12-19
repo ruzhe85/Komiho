@@ -58,6 +58,9 @@ class WebtoonPageHolder(
     viewer: WebtoonViewer,
 ) : WebtoonBaseHolder(frame, viewer) {
 
+    /** 当前 holder 已超分/已显示的最终位图；未就绪时返回 null。 */
+    fun displayedBitmap(): android.graphics.Bitmap? = frame.displayedBitmap()
+
     /**
      * Loading progress bar to indicate the current progress.
      */

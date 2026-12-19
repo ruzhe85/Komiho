@@ -1010,6 +1010,9 @@ class ReaderActivity : BaseActivity() {
         }.collectAsState(emptySet())
         val dualPageSplitPaged by readerPreferences.dualPageSplitPaged.collectAsState()
         val panelReadingEnabled by readerPreferences.panelReading.collectAsState()
+        val webtoonPanelReadingEnabled by readerPreferences.webtoonPanelReading.collectAsState()
+        val isWebtoonReadingMode = readingMode == ReadingMode.WEBTOON.flagValue ||
+            readingMode == ReadingMode.CONTINUOUS_VERTICAL.flagValue
         // SY <--
 
         val verticalNavigatorModes by readerPreferences.verticalNavigator.collectAsState()
@@ -1193,10 +1196,15 @@ class ReaderActivity : BaseActivity() {
                 }
             },
             onClickShiftPage = ::shiftDoublePages,
-            panelReadingEnabled = panelReadingEnabled,
+            panelReadingEnabled = if (isWebtoonReadingMode) webtoonPanelReadingEnabled else panelReadingEnabled,
             onTogglePanelReading = {
-                val enabled = !readerPreferences.panelReading.get()
-                readerPreferences.panelReading.set(enabled)
+                val pref = if (isWebtoonReadingMode) {
+                    readerPreferences.webtoonPanelReading
+                } else {
+                    readerPreferences.panelReading
+                }
+                val enabled = !pref.get()
+                pref.set(enabled)
                 menuToggleToast?.cancel()
                 menuToggleToast = toast(if (enabled) MR.strings.on else MR.strings.off)
             },

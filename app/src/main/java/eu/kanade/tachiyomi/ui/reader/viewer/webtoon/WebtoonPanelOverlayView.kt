@@ -20,6 +20,8 @@ import kotlin.math.max
 data class WebtoonPanelRenderSlice(
     val bitmap: Bitmap,
     val src: RectF,
+    /** true = 本对象持有的临时解码位图，需要回收；false = 复用 holder 的超分位图。 */
+    val owned: Boolean = true,
 )
 
 /**

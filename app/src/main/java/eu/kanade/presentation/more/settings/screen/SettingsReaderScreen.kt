@@ -438,6 +438,11 @@ object SettingsReaderScreen : SearchableSettings {
         return Preference.PreferenceGroup(
             title = stringResource(MR.strings.webtoon_viewer),
             preferenceItems = listOfNotNull(
+                Preference.PreferenceItem.SwitchPreference(
+                    preference = readerPreferences.webtoonPanelReading,
+                    title = stringResource(MR.strings.pref_webtoon_panel_reading),
+                    subtitle = stringResource(MR.strings.pref_webtoon_panel_reading_summary),
+                ),
                 Preference.PreferenceItem.ListPreference(
                     preference = navModePref,
                     entries = ReaderPreferences.TapZones

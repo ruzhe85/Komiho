@@ -141,18 +141,22 @@ fun ReaderBottomBar(
             }
         }
 
-        if (
-            ReaderBottomButton.PanelReading.isIn(enabledButtons) &&
-            (
-                (ReadingMode.isPagerType(currentReadingMode.flagValue) && currentReadingMode != ReadingMode.VERTICAL) ||
-                    currentReadingMode == ReadingMode.WEBTOON ||
-                    currentReadingMode == ReadingMode.CONTINUOUS_VERTICAL
-                )
-        ) {
+        val panelReadingButton = when (currentReadingMode) {
+            ReadingMode.WEBTOON, ReadingMode.CONTINUOUS_VERTICAL -> ReaderBottomButton.PanelReadingWebtoon
+            else -> ReaderBottomButton.PanelReadingPager
+        }
+        val panelReadingSupported = when {
+            currentReadingMode == ReadingMode.WEBTOON ||
+                currentReadingMode == ReadingMode.CONTINUOUS_VERTICAL -> true
+            ReadingMode.isPagerType(currentReadingMode.flagValue) &&
+                currentReadingMode != ReadingMode.VERTICAL -> true
+            else -> false
+        }
+        if (panelReadingSupported && panelReadingButton.isIn(enabledButtons)) {
             IconButton(onClick = onTogglePanelReading) {
                 Icon(
                     imageVector = if (panelReadingEnabled) Icons.Filled.ViewQuilt else Icons.Outlined.ViewQuilt,
-                    contentDescription = stringResource(MR.strings.pref_panel_reading),
+                    contentDescription = stringResource(panelReadingButton.stringRes),
                 )
             }
         }
