@@ -56,7 +56,7 @@ internal class ArchivePageLoader(private val reader: ArchiveHandle) : PageLoader
                 val images = entries
                     .filter { it.isFile && sniffIsImage(it) }
                     .sortedWith { f1, f2 -> f1.name.compareToCaseInsensitiveNaturalOrder(f2.name) }
-                folders = buildFolders(images.map { it.name })
+                folders = buildFolders(images.map { it.name }.toList())
                 images.forEachIndexed { index, entry ->
                     // 用顺序索引命名，既保证 DirectoryPageLoader 的排序与归档路径顺序一致
                     // （文件夹页索引才能对上），也避免不同子目录下同名文件互相覆盖。
@@ -90,7 +90,7 @@ internal class ArchivePageLoader(private val reader: ArchiveHandle) : PageLoader
         val images = entries
             .filter { it.isFile && sniffIsImage(it) }
             .sortedWith { f1, f2 -> f1.name.compareToCaseInsensitiveNaturalOrder(f2.name) }
-        folders = buildFolders(images.map { it.name })
+        folders = buildFolders(images.map { it.name }.toList())
         images
             .mapIndexed { i, entry ->
                 // SY -->

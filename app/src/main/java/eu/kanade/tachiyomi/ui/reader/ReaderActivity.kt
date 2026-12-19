@@ -793,7 +793,7 @@ class ReaderActivity : BaseActivity() {
                             }
                         }
                     },
-                    state.dateRelativeTime,
+                    dateRelativeTime = state.dateRelativeTime,
                 )
             }
             // SY --> Komiho: 阅读器内按页书签列表
