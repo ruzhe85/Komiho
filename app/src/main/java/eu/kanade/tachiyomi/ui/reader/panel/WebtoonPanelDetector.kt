@@ -245,16 +245,48 @@ object WebtoonPanelDetector {
         horizontalBorderRows: BooleanArray,
     ): PageProfile {
         if (segments.isEmpty()) return this
-        val classified = segments.map { segment ->
-            segment.copy(
-                textLike = isTextLikeSegment(
-                    bitmap,
-                    row,
-                    width,
-                    height,
-                    segment,
-                    horizontalBorderRows,
-                ),
+        // 各段的像素范围，用来避免把文字块扩展到相邻分镜的边框上。
+        val bounds = segments.map { segment ->
+            val top = (segment.top * height).toInt().coerceIn(0, height - 1)
+            val bottom = (segment.bottom * height).toInt().coerceIn(top + 1, height)
+            intArrayOf(top, bottom)
+        }
+        val classified = ArrayList<Segment>(segments.size)
+        for ((index, segment) in segments.withIndex()) {
+            val textLike = isTextLikeSegment(bitmap, row, width, height, segment, horizontalBorderRows)
+            // 旁白/对话框常带矩形边框，且文字与框线之间隔着一圈留白；
+            // 细横框线可能被当成过短的碎片丢掉，导致切出来的分镜把文字框/气泡线切掉。
+            // 向上下寻找附近不属于其他分镜的孤立水平边框线并把它们收回本段。
+            var topPx = bounds[index][0]
+            var bottomPx = bounds[index][1]
+            var y = topPx - 1
+            var scanned = 0
+            while (y >= 0 && scanned <= CAPTION_MAX_GAP_PX) {
+                if (isInsideOtherSegment(y, bounds, index)) break
+                if (horizontalBorderRows[y]) {
+                    while (y > 0 && horizontalBorderRows[y - 1] && !isInsideOtherSegment(y - 1, bounds, index)) y--
+                    topPx = y
+                    break
+                }
+                y--
+                scanned++
+            }
+            y = bottomPx
+            scanned = 0
+            while (y < height && scanned <= CAPTION_MAX_GAP_PX) {
+                if (isInsideOtherSegment(y, bounds, index)) break
+                if (horizontalBorderRows[y]) {
+                    while (y < height && horizontalBorderRows[y] && !isInsideOtherSegment(y, bounds, index)) y++
+                    bottomPx = y
+                    break
+                }
+                y++
+                scanned++
+            }
+            classified += segment.copy(
+                top = topPx.toFloat() / height,
+                bottom = bottomPx.toFloat() / height,
+                textLike = textLike,
             )
         }
         val merged = ArrayList<Segment>(classified.size)
@@ -286,6 +318,18 @@ object WebtoonPanelDetector {
             }
         }
         return copy(segments = merged)
+    }
+
+    private fun isInsideOtherSegment(
+        y: Int,
+        bounds: List<IntArray>,
+        excludeIndex: Int,
+    ): Boolean {
+        for (i in bounds.indices) {
+            if (i == excludeIndex) continue
+            if (y >= bounds[i][0] && y < bounds[i][1]) return true
+        }
+        return false
     }
 
     private fun isTextLikeSegment(

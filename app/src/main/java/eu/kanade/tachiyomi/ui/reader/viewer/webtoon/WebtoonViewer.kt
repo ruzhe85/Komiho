@@ -495,6 +495,32 @@ class WebtoonViewer(
         activity.requestPreloadChapter(next)
     }
 
+    private data class ViewportPageAnchor(
+        val page: ReaderPage,
+        /** 视口中心在当前页内的归一化纵向位置（0..1）。 */
+        val fraction: Float,
+    )
+
+    /** 取普通条漫当前视口中心落在哪一页、以及页内位置，供进入分镜时定位到正在看的分镜。 */
+    private fun currentViewportAnchor(): ViewportPageAnchor? {
+        if (recycler.height <= 0) return null
+        val centerY = recycler.paddingTop + recycler.height / 2
+        val firstPos = layoutManager.findFirstVisibleItemPosition()
+        val lastPos = layoutManager.findLastVisibleItemPosition()
+        if (firstPos == RecyclerView.NO_POSITION || lastPos == RecyclerView.NO_POSITION) return null
+        var fallback: ViewportPageAnchor? = null
+        for (pos in firstPos..lastPos) {
+            val item = adapter.items.getOrNull(pos) as? ReaderPage ?: continue
+            val child = layoutManager.findViewByPosition(pos) ?: continue
+            if (child.height <= 0) continue
+            val local = (centerY - child.top).toFloat() / child.height
+            val anchor = ViewportPageAnchor(item, local.coerceIn(0f, 1f))
+            if (local in 0f..1f) return anchor
+            if (fallback == null && local >= 0f) fallback = anchor
+        }
+        return fallback
+    }
+
     private fun setPanelReadingEnabled(enabled: Boolean) {
         if (enabled == panelModeActive) return
         if (!enabled) {
@@ -503,14 +529,22 @@ class WebtoonViewer(
             restorePanelExitAnchor(anchor)
             return
         }
-        val pages = (currentPage as? ReaderPage)?.chapter?.pages
-            ?: adapter.items.filterIsInstance<ReaderPage>().firstOrNull()?.chapter?.pages
+        val viewportAnchor = currentViewportAnchor()
+        val anchorPage = viewportAnchor?.page as? ReaderPage
+            ?: (currentPage as? ReaderPage)
+            ?: adapter.items.filterIsInstance<ReaderPage>().firstOrNull()
             ?: return
-        val currentIndex = (currentPage as? ReaderPage)?.let { pages.indexOf(it) }?.takeIf { it >= 0 } ?: 0
-        startPanelMode(pages, currentIndex)
+        val pages = anchorPage.chapter.pages ?: return
+        val currentIndex = pages.indexOf(anchorPage).takeIf { it >= 0 } ?: 0
+        val startFraction = if (viewportAnchor?.page === anchorPage) viewportAnchor.fraction else 0f
+        startPanelMode(pages, currentIndex, startFraction)
     }
 
-    private fun startPanelMode(pages: List<ReaderPage>, currentIndex: Int) {
+    private fun startPanelMode(
+        pages: List<ReaderPage>,
+        currentIndex: Int,
+        startFraction: Float = 0f,
+    ) {
         panelPages.clear()
         panelPages.addAll(pages)
         panelChapterBreaks.clear()
@@ -553,9 +587,7 @@ class WebtoonViewer(
                     readerPreferences.webtoonPanelReading.set(false)
                     return@withUIContext
                 }
-                val target = panels.indexOfFirst { panel ->
-                    panel.slices.any { it.pageIndex == currentIndex }
-                }.coerceAtLeast(0)
+                val target = findPanelTargetAt(currentIndex, startFraction)
                 showWebtoonPanel(target)
             }
         }
@@ -585,6 +617,24 @@ class WebtoonViewer(
             }
         }
         return result
+    }
+
+    /** 按进入分镜时视口中心所在的页内纵向位置，选中最接近/覆盖该位置的分镜。 */
+    private fun findPanelTargetAt(pageIndex: Int, fraction: Float): Int {
+        val eps = 0.005f
+        var nextBelow = -1
+        var lastOnPage = -1
+        for ((index, panel) in panels.withIndex()) {
+            val slice = panel.slices.firstOrNull { it.pageIndex == pageIndex } ?: continue
+            lastOnPage = index
+            if (fraction >= slice.top - eps && fraction <= slice.bottom + eps) return index
+            if (nextBelow < 0 && slice.top >= fraction - eps) nextBelow = index
+        }
+        if (nextBelow >= 0) return nextBelow
+        if (lastOnPage >= 0) return lastOnPage
+        return panels.indexOfFirst { panel ->
+            panel.slices.any { it.pageIndex == pageIndex }
+        }.takeIf { it >= 0 } ?: panels.indexOfFirst { it.startPageIndex >= pageIndex }.coerceAtLeast(0)
     }
 
     private data class PanelTransitionPageState(
@@ -1380,9 +1430,19 @@ class WebtoonViewer(
         val page = panelPages.getOrNull(pageIndex) ?: return null
         val top = panel.slices.firstOrNull()?.top ?: 0f
         val profile = panelProfiles[pageIndex]
-        val offset = if (profile != null && profile.height > 0) {
-            val pageHeight = panelPageWidthPx().toFloat() * profile.height /
+        val adapterPos = adapter.items.indexOf(page)
+        val boundHeight = if (adapterPos >= 0) {
+            layoutManager.findViewByPosition(adapterPos)?.height?.takeIf { it > 0 }
+        } else {
+            null
+        }
+        val pageHeight = boundHeight ?: if (profile != null && profile.height > 0) {
+            panelPageWidthPx().toFloat() * profile.height /
                 WebtoonPanelDetector.PREVIEW_WIDTH
+        } else {
+            0f
+        }
+        val offset = if (pageHeight > 0f) {
             -(top.coerceIn(0f, 1f) * pageHeight).toInt()
         } else {
             0
@@ -1400,9 +1460,20 @@ class WebtoonViewer(
                 scrollAnimator?.cancel()
                 recycler.stopScroll()
                 layoutManager.scrollToPositionWithOffset(position, offset)
+                // 分镜模式期间 holder 被暂停/换图，布局完成后按最新页高再对齐一次当前分镜位置。
+                recycler.post {
+                    if (!panelModeActive && currentPage === page) {
+                        refreshVisibleHoldersAfterPanelMode()
+                        val pos = adapter.items.indexOf(page)
+                        if (pos != -1) {
+                            layoutManager.scrollToPositionWithOffset(pos, offset)
+                        }
+                    }
+                }
             }
+        } else {
+            recycler.post { refreshVisibleHoldersAfterPanelMode() }
         }
-        recycler.post { refreshVisibleHoldersAfterPanelMode() }
     }
 
     private fun stopPanelMode(handOffEnhanced: Boolean = false) {
