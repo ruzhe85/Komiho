@@ -573,6 +573,23 @@ class ReaderViewModel @JvmOverloads constructor(
     // SY <--
 
     /**
+     * 手动切换上一话/下一话前调用：让接下来加载的新章节跳过初始页的进度落库，
+     * 直到用户真的翻页（或先等到恢复的目标页被选中），避免刚加载就把进度写成第 0 页。
+     */
+    fun armManualChapterJumpGuard() {
+        pendingManualChapterGuard = true
+    }
+
+    fun clearPendingManualChapterJumpGuard() {
+        pendingManualChapterGuard = false
+    }
+
+    private var pendingManualChapterGuard = false
+    private var protectedProgressChapterId: Long? = null
+    private var protectedProgressPage = 0
+    private var protectedProgressTargetSeen = false
+
+    /**
      * Loads the given [chapter] with this [loader] and updates the currently active chapters.
      * Callers must handle errors.
      */
@@ -591,6 +608,24 @@ class ReaderViewModel @JvmOverloads constructor(
         _openingChapterId = chapter.chapter.id
         // SY <--
         loader.loadChapter(chapter /* SY --> */, page/* SY <-- */)
+        // Komiho: 手动上一话/下一话：记录恢复目标页并启用初始进度保护（见 updateChapterProgress）。
+        if (pendingManualChapterGuard) {
+            pendingManualChapterGuard = false
+            val guardChapterId = chapter.chapter.id
+            if (guardChapterId != null) {
+                val pages = chapter.pages
+                val saved = chapter.chapter.last_page_read
+                protectedProgressChapterId = guardChapterId
+                protectedProgressPage = if (
+                    !chapter.chapter.read && pages != null && saved in 1..pages.lastIndex
+                ) {
+                    saved
+                } else {
+                    0
+                }
+                protectedProgressTargetSeen = false
+            }
+        }
         // Komiho: 换章后重置「会话起始页」——每一章都重新判断用户是否已开始阅读。
         sessionStartPage = -1
         // SY --> Komiho: 整本下载已在 loader.loadChapter 内完成，其后只剩页面解码，不再属于「缓存中」。
@@ -1334,7 +1369,23 @@ class ReaderViewModel @JvmOverloads constructor(
         readerChapter.requestedPage = pageIndex
         chapterPageIndex = pageIndex
 
-        if (!incognitoMode && page.status !is Page.State.Error) {
+        var suppressProgressPersist = false
+        val guardedChapterId = protectedProgressChapterId
+        if (guardedChapterId != null && guardedChapterId == readerChapter.chapter.id) {
+            if (pageIndex == protectedProgressPage) {
+                protectedProgressTargetSeen = true
+                // 目标是第 0 页时跳过落库，避免把已读/有旧进度的目标话重置成 0；
+                // 目标是恢复页 >0 时允许写入（与原保存进度一致，也能正常触发读完标记）。
+                suppressProgressPersist = protectedProgressPage == 0
+            } else if (!protectedProgressTargetSeen) {
+                suppressProgressPersist = true
+            } else {
+                protectedProgressChapterId = null
+                protectedProgressTargetSeen = false
+            }
+        }
+
+        if (!incognitoMode && page.status !is Page.State.Error && !suppressProgressPersist) {
             readerChapter.chapter.last_page_read = pageIndex
 
             // SY --> Komiho: 进程内回填章节总页数（WebDAV 等远程章节的历史/书签进度展示用）

@@ -129,6 +129,7 @@ class WebtoonViewer(
     private val panelChapterBreaks = HashSet<Int>()
     private var panelPreloadRequestedChapter: ReaderChapter? = null
     private var panelTransitionPage: PanelTransitionPageState? = null
+    private var panelSessionId = 0L
     private val panelProfiles = HashMap<Int, WebtoonPanelDetector.PageProfile>()
     private var panelRangeStart = 0
     private var panelRangeEnd = -1
@@ -570,11 +571,12 @@ class WebtoonViewer(
         panelExtendJob?.cancel()
         panelExtendJob = null
         panelLoadJob?.cancel()
+        val sessionId = ++panelSessionId
         panelDetectJob = scope.launch {
             val cached = HashMap(panelProfiles)
             val loaded = withIOContext { loadPanelProfiles(panelRangeStart, panelRangeEnd, cached) }
             withUIContext {
-                if (!panelModeActive) return@withUIContext
+                if (!panelModeActive || sessionId != panelSessionId) return@withUIContext
                 panelProfiles.putAll(loaded)
                 panels = WebtoonPanelDetector.detect(
                     panelProfiles.values.toList(),
@@ -1763,6 +1765,17 @@ class WebtoonViewer(
      * Tells this viewer to move to the given [page].
      */
     override fun moveToPage(page: ReaderPage) {
+        if (panelModeActive) {
+            // 菜单里的上一话/下一话、进度跳转等最终都会走 moveToPage；
+            // 分镜模式下此时要重新以目标页所在章节开启分镜会话，而不是继续停留在旧章节。
+            val pages = page.chapter.pages
+            if (pages != null && pages.isNotEmpty()) {
+                val index = pages.indexOf(page).takeIf { it >= 0 } ?: 0
+                stopPanelMode(handOffEnhanced = false)
+                startPanelMode(pages, index, 0f)
+            }
+            return
+        }
         val position = adapter.items.indexOf(page)
         if (position != -1) {
             layoutManager.scrollToPositionWithOffset(position, 0)

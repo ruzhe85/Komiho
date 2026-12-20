@@ -1696,9 +1696,11 @@ class ReaderActivity : BaseActivity() {
     private fun loadNextChapter() {
         // 归档多文件夹：先跳下一个文件夹，最后一个文件夹才继续走下一章节/文件。
         if (moveToAdjacentArchiveFolder(forward = true)) return
+        viewModel.armManualChapterJumpGuard()
         lifecycleScope.launch {
             viewModel.loadNextChapter()
-            moveToPageIndex(0)
+            moveToPageIndex(manualChapterTargetPageIndex())
+            viewModel.clearPendingManualChapterJumpGuard()
         }
     }
 
@@ -1708,10 +1710,23 @@ class ReaderActivity : BaseActivity() {
      */
     private fun loadPreviousChapter() {
         if (moveToAdjacentArchiveFolder(forward = false)) return
+        viewModel.armManualChapterJumpGuard()
         lifecycleScope.launch {
             viewModel.loadPreviousChapter()
-            moveToPageIndex(0)
+            moveToPageIndex(manualChapterTargetPageIndex())
+            viewModel.clearPendingManualChapterJumpGuard()
         }
+    }
+
+    /**
+     * 手动上一话/下一话的落点：未读完且有保存进度则恢复上次阅读页，否则从第 1 页开始。
+     * 自动续章不经过这里，仍从下一话开头/过渡页进入。
+     */
+    private fun manualChapterTargetPageIndex(): Int {
+        val chapter = viewModel.state.value.viewerChapters?.currChapter ?: return 0
+        val pages = chapter.pages ?: return 0
+        val saved = chapter.chapter.last_page_read
+        return if (!chapter.chapter.read && saved in 1..pages.lastIndex) saved else 0
     }
 
     /**
