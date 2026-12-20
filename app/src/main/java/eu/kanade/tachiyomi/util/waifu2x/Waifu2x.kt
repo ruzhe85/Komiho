@@ -137,8 +137,14 @@ object Waifu2x {
      * under `cacheDir/qnn-contexts/` on upgrade; plugin models re-extract from their
      * owning APK on first use. (GPU model assets are unchanged, so this only costs one
      * harmless re-extraction pass.)
+     *
+     * 2026-12-20 v6: MediaTek LiteRT models were re-exported — FP16 weights folded to
+     * FLOAT32 constants (no DEQUANTIZE) and the rank-6 pixel-shuffle tail rewritten to a
+     * rank-4 chain, because MediaTek's NeuroPilot compiler rejects both. Bumping forces
+     * the stale `no_backup/mediatek-npu/<id>/*.tflite` copies to be re-extracted from the
+     * updated plugin APK; without this bump the extracted file would keep the old model.
      */
-    private const val MODEL_CACHE_VERSION = "5"
+    private const val MODEL_CACHE_VERSION = "6"
 
     /**
      * Komiho: picks the context asset for [model] on a device whose on-chip HTP is [arch].
@@ -597,7 +603,15 @@ object Waifu2x {
      * （导出退化为「只有 Kotlin 侧两个来源」，不阻断导出）。
      */
     fun nativeLogs(): String = try {
-        if (libraryLoaded) nativeGetLogs().orEmpty() else ""
+        val ncnnLogs = if (libraryLoaded) {
+            runCatching { nativeGetLogs() }.getOrNull().orEmpty()
+        } else {
+            ""
+        }
+        // Komiho (2026-12-20): MTK LiteRT 后端跑在独立的 liblitert-jni.so 里，
+        // 也有自己的原生日志环；一起并入，导出的诊断日志才看得到 MTK 初始化/编译细节。
+        val litertLogs = LiteRtNative.logs()
+        listOf(ncnnLogs, litertLogs).filter { it.isNotEmpty() }.joinToString("\n")
     } catch (_: Throwable) {
         ""
     }
@@ -900,20 +914,24 @@ object Waifu2x {
     }
 
     /**
-     * 失败记忆的环境指纹：**系统指纹 + App 安装时间 + 后端版本**。
+     * 失败记忆的环境指纹：**系统指纹 + App 安装时间 + 后端版本 + 模型缓存版本**。
      *
-     * 为什么是这三样：
+     * 为什么是这四样：
      *  - `FINGERPRINT` 变 = 系统 OTA，芯片侧驱动/固件可能已经不同，值得再试一次；
      *  - `lastUpdateTime` 变 = 装了新 APK（同版本重装也算），我们的代码/模型可能已修；
-     *  - 后端版本变 = litert 运行时升级，编译能力可能变了。
-     * 三者任一变化即视为「新环境」，允许重试一次 —— 不需要额外的「重试」按钮，也不会永久拉黑。
+     *  - 后端版本变 = litert 运行时升级，编译能力可能变了；
+     *  - [MODEL_CACHE_VERSION] 变 = 模型包内容重新导出（例如 MTK 模型改用 FLOAT32
+     *    常量权重 / rank-4 pixel shuffle），之前记下的 504 不再代表新模型，
+     *    必须给一次重试 —— 否则只换模型包 APK 时这里的 lastUpdateTime 不会变，
+     *    新模型永远不会被尝试。
      */
     private fun liteRtFailureKey(context: Context): String {
         val installed = runCatching {
             @Suppress("DEPRECATION")
             context.packageManager.getPackageInfo(context.packageName, 0).lastUpdateTime
         }.getOrDefault(-1L)
-        return "${android.os.Build.FINGERPRINT}|$installed|${LiteRtNative.version().orEmpty()}"
+        return "${android.os.Build.FINGERPRINT}|$installed|${LiteRtNative.version().orEmpty()}|" +
+            "models=$MODEL_CACHE_VERSION"
     }
 
     private fun liteRtFailureFile(context: Context, modelId: String): File =

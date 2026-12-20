@@ -7,14 +7,17 @@
 //
 // 数值与结构逐条核对自 LiteRT C API 头文件（Apache-2.0）：
 //   - 枚举：LiteRtHwAccelerator（CPU=1<<0 / GPU=1<<1 / NPU=1<<2）、LiteRtElementType
-//     （Float32=1）、LiteRtTensorBufferType（HostMemory=1）、LiteRtTensorBufferLockMode
-//     （Read=0 / Write=1 / ReadWrite=2）、LiteRtEnvOptionTag（CompilerPluginLibraryDir=0 /
-//     DispatchLibraryDir=1 / CompilerCacheDir=18）、LiteRtStatusOk=0；
+//     （Float32=1）、LiteRtTensorBufferLockMode（Read=0 / Write=1 / ReadWrite=2）、
+//     LiteRtEnvOptionTag（CompilerPluginLibraryDir=0 / DispatchLibraryDir=1 / CompilerCacheDir=18）、
+//     LiteRtStatusOk=0；
 //   - 结构：LiteRtAny（16B）、LiteRtEnvOption（24B，value 偏移 8）、LiteRtRankedTensorType（72B，
 //     layout 偏移 4）、LiteRtLayout（rank:7 + has_strides:1 + dimensions[8] + strides[8]）；
 //   - 签名：LiteRtCreateEnvironment / LiteRtCreateOptions / LiteRtSetOptionsHardwareAccelerators /
-//     LiteRtCreateModelFromFile / LiteRtCreateCompiledModel / LiteRtRunCompiledModel /
-//     LiteRtCompiledModelIsFullyAccelerated / LiteRtCreateManagedTensorBuffer / LiteRtLockTensorBuffer。
+//     LiteRtCreateModelFromFile / LiteRtGetModelSignature / LiteRtGetSignature*TensorByIndex /
+//     LiteRtGetRankedTensorType / LiteRtCreateCompiledModel / LiteRtRunCompiledModel /
+//     LiteRtCompiledModelIsFullyAccelerated / LiteRtGetCompiledModel*BufferRequirements /
+//     LiteRtCreateManagedTensorBufferFromRequirements / LiteRtLockTensorBuffer /
+//     LiteRtGetStatusString。
 // 上述符号在 libLiteRt.so 2.3.0 的导出表里已确认存在（strings 核对）。
 //
 // ⚠️ 改这里必须同步核对：
@@ -34,7 +37,11 @@ using LiteRtOptions = void *;
 using LiteRtModel = void *;
 using LiteRtCompiledModel = void *;
 using LiteRtTensorBuffer = void *;
+using LiteRtTensorBufferRequirements = void *;
+using LiteRtTensor = void *;
+using LiteRtSignature = void *;
 using LiteRtStatus = int32_t;
+using LiteRtParamIndex = size_t;
 
 constexpr LiteRtStatus STATUS_OK = 0;
 
@@ -57,10 +64,6 @@ enum EnvOptionTag : int32_t {
 
 enum ElementType : int32_t {
     ELEMENT_FLOAT32 = 1,
-};
-
-enum TensorBufferType : int32_t {
-    BUFFER_HOST_MEMORY = 1,
 };
 
 enum LockMode : int32_t {
@@ -135,15 +138,31 @@ using FnIsFullyAccelerated = LiteRtStatus (*)(LiteRtCompiledModel compiled_model
 using FnSetCancellation = LiteRtStatus (*)(LiteRtCompiledModel compiled_model, void *data,
                                            bool (*check_cancelled_func)(void *));
 using FnRunCompiledModel = LiteRtStatus (*)(LiteRtCompiledModel compiled_model,
-                                            int32_t signature_index, size_t num_input_buffers,
+                                            LiteRtParamIndex signature_index,
+                                            size_t num_input_buffers,
                                             LiteRtTensorBuffer *input_buffers,
                                             size_t num_output_buffers,
                                             LiteRtTensorBuffer *output_buffers);
-using FnCreateManagedTensorBuffer = LiteRtStatus (*)(LiteRtEnvironment environment,
-                                                     int32_t buffer_type,
-                                                     const RankedTensorType *tensor_type,
-                                                     size_t buffer_size,
-                                                     LiteRtTensorBuffer *buffer);
+using FnGetStatusString = const char *(*)(LiteRtStatus status);
+using FnGetModelSignature = LiteRtStatus (*)(LiteRtModel model,
+                                             LiteRtParamIndex signature_index,
+                                             LiteRtSignature *signature);
+using FnGetNumSignatureInputs = LiteRtStatus (*)(LiteRtSignature signature,
+                                                 LiteRtParamIndex *num_inputs);
+using FnGetNumSignatureOutputs = LiteRtStatus (*)(LiteRtSignature signature,
+                                                  LiteRtParamIndex *num_outputs);
+using FnGetSignatureTensorByIndex = LiteRtStatus (*)(LiteRtSignature signature,
+                                                      LiteRtParamIndex tensor_index,
+                                                      LiteRtTensor *tensor);
+using FnGetRankedTensorType = LiteRtStatus (*)(LiteRtTensor tensor,
+                                               RankedTensorType *ranked_tensor_type);
+using FnGetBufferRequirements = LiteRtStatus (*)(LiteRtCompiledModel compiled_model,
+                                                 LiteRtParamIndex signature_index,
+                                                 LiteRtParamIndex tensor_index,
+                                                 LiteRtTensorBufferRequirements *buffer_requirements);
+using FnCreateManagedTensorBufferFromRequirements =
+    LiteRtStatus (*)(LiteRtEnvironment environment, const RankedTensorType *tensor_type,
+                     LiteRtTensorBufferRequirements requirements, LiteRtTensorBuffer *buffer);
 using FnLockTensorBuffer = LiteRtStatus (*)(LiteRtTensorBuffer tensor_buffer,
                                             void **host_mem_addr, int32_t lock_mode);
 using FnUnlockTensorBuffer = LiteRtStatus (*)(LiteRtTensorBuffer tensor_buffer);
@@ -159,16 +178,26 @@ struct Api {
     FnSetHwAccelerators set_hw_accelerators = nullptr;
     FnCreateModelFromFile create_model_from_file = nullptr;
     FnDestroyModel destroy_model = nullptr;
+    FnGetModelSignature get_model_signature = nullptr;
+    FnGetNumSignatureInputs get_num_signature_inputs = nullptr;
+    FnGetNumSignatureOutputs get_num_signature_outputs = nullptr;
+    FnGetSignatureTensorByIndex get_signature_input_tensor = nullptr;
+    FnGetSignatureTensorByIndex get_signature_output_tensor = nullptr;
+    FnGetRankedTensorType get_ranked_tensor_type = nullptr;
     FnCreateCompiledModel create_compiled_model = nullptr;
     FnDestroyCompiledModel destroy_compiled_model = nullptr;
     FnIsFullyAccelerated is_fully_accelerated = nullptr;
     FnSetCancellation set_cancellation = nullptr;
     FnRunCompiledModel run_compiled_model = nullptr;
-    FnCreateManagedTensorBuffer create_managed_tensor_buffer = nullptr;
+    FnGetBufferRequirements get_input_buffer_requirements = nullptr;
+    FnGetBufferRequirements get_output_buffer_requirements = nullptr;
+    FnCreateManagedTensorBufferFromRequirements create_managed_tensor_buffer_from_requirements = nullptr;
     FnLockTensorBuffer lock_tensor_buffer = nullptr;
     FnUnlockTensorBuffer unlock_tensor_buffer = nullptr;
     FnDestroyTensorBuffer destroy_tensor_buffer = nullptr;
     FnGetTensorBufferSize get_tensor_buffer_size = nullptr;
+    /** Optional: 仅用于把错误码翻译成可读名字，缺失不阻断运行。 */
+    FnGetStatusString get_status_string = nullptr;
 
     /** 返回第一个缺失的符号名（用于诊断日志）；全齐返回 nullptr。 */
     const char *firstMissing() const;

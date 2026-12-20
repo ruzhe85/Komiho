@@ -14,13 +14,18 @@
 
 #include <android/log.h>
 #include <dlfcn.h>
+#include <unistd.h>
 
 #include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <cstdarg>
+#include <cstdio>
 #include <cstring>
+#include <deque>
 #include <mutex>
+#include <time.h>
 
 namespace litert_backend {
 
@@ -44,15 +49,67 @@ constexpr int kDefaultPadding = 10;
 constexpr int64_t kCompilerCacheMaxBytes = 256LL * 1024 * 1024;
 constexpr int64_t kCompilerCacheMaxConfigsPerModel = 2;
 
-#define LOGI(...) __android_log_print(ANDROID_LOG_INFO, kTag, __VA_ARGS__)
-#define LOGW(...) __android_log_print(ANDROID_LOG_WARN, kTag, __VA_ARGS__)
-#define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, kTag, __VA_ARGS__)
-
 using Clock = std::chrono::steady_clock;
 
 int64_t elapsedMs(Clock::time_point from) {
     return std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - from).count();
 }
+
+// ---------------------------------------------------------------------------
+// Process-local log ring (same line format as native_log.h, consumed by
+// Kotlin via LiteRtNative.nativeGetLogs() -> Waifu2x.nativeLogs()).
+// <epochMillis>|<V/D/I/W/E>|<tag>|<message>
+// ---------------------------------------------------------------------------
+struct RingLogEntry {
+    int64_t wall_ms;
+    char level;
+    std::string message;
+};
+
+constexpr size_t kRingLogCapacity = 2000;
+std::mutex g_ring_log_mutex;
+std::deque<RingLogEntry> g_ring_log;
+
+char ringLevel(int android_priority) {
+    if (android_priority >= ANDROID_LOG_ERROR) return 'E';
+    if (android_priority >= ANDROID_LOG_WARN) return 'W';
+    if (android_priority >= ANDROID_LOG_INFO) return 'I';
+    if (android_priority >= ANDROID_LOG_DEBUG) return 'D';
+    return 'V';
+}
+
+int64_t wallMs() {
+    struct timespec ts;
+    clock_gettime(CLOCK_REALTIME, &ts);
+    return static_cast<int64_t>(ts.tv_sec) * 1000 + ts.tv_nsec / 1000000;
+}
+
+void litertLog(int android_priority, const char *fmt, ...)
+    __attribute__((format(printf, 2, 3)));
+
+void litertLog(int android_priority, const char *fmt, ...) {
+    char buf[1024];
+    va_list ap;
+    va_start(ap, fmt);
+    std::vsnprintf(buf, sizeof(buf), fmt, ap);
+    va_end(ap);
+    __android_log_print(android_priority, kTag, "%s", buf);
+
+    RingLogEntry entry;
+    entry.wall_ms = wallMs();
+    entry.level = ringLevel(android_priority);
+    entry.message = buf;
+    for (char &c : entry.message) {
+        if (c == '\n' || c == '\r') c = ' ';
+    }
+    std::lock_guard<std::mutex> lock(g_ring_log_mutex);
+    g_ring_log.push_back(std::move(entry));
+    while (g_ring_log.size() > kRingLogCapacity) g_ring_log.pop_front();
+}
+
+#define LOGI(...) litertLog(ANDROID_LOG_INFO, __VA_ARGS__)
+#define LOGW(...) litertLog(ANDROID_LOG_WARN, __VA_ARGS__)
+#define LOGE(...) litertLog(ANDROID_LOG_ERROR, __VA_ARGS__)
 
 struct Runtime {
     void *library = nullptr;
@@ -106,6 +163,14 @@ std::string where(const char *symbol, LiteRtStatus status) {
     std::string s(symbol);
     s += " -> status=";
     s += std::to_string(status);
+    if (g_runtime.api.get_status_string != nullptr) {
+        const char *name = g_runtime.api.get_status_string(status);
+        if (name != nullptr && name[0] != '\0') {
+            s += "(";
+            s += name;
+            s += ")";
+        }
+    }
     return s;
 }
 
@@ -152,12 +217,25 @@ bool loadRuntime(Runtime &rt) {
     ok &= resolve(rt.library, "LiteRtSetOptionsHardwareAccelerators", &api.set_hw_accelerators);
     ok &= resolve(rt.library, "LiteRtCreateModelFromFile", &api.create_model_from_file);
     ok &= resolve(rt.library, "LiteRtDestroyModel", &api.destroy_model);
+    ok &= resolve(rt.library, "LiteRtGetModelSignature", &api.get_model_signature);
+    ok &= resolve(rt.library, "LiteRtGetNumSignatureInputs", &api.get_num_signature_inputs);
+    ok &= resolve(rt.library, "LiteRtGetNumSignatureOutputs", &api.get_num_signature_outputs);
+    ok &= resolve(rt.library, "LiteRtGetSignatureInputTensorByIndex",
+                  &api.get_signature_input_tensor);
+    ok &= resolve(rt.library, "LiteRtGetSignatureOutputTensorByIndex",
+                  &api.get_signature_output_tensor);
+    ok &= resolve(rt.library, "LiteRtGetRankedTensorType", &api.get_ranked_tensor_type);
     ok &= resolve(rt.library, "LiteRtCreateCompiledModel", &api.create_compiled_model);
     ok &= resolve(rt.library, "LiteRtDestroyCompiledModel", &api.destroy_compiled_model);
     ok &= resolve(rt.library, "LiteRtCompiledModelIsFullyAccelerated", &api.is_fully_accelerated);
     ok &= resolve(rt.library, "LiteRtSetCompiledModelCancellationFunction", &api.set_cancellation);
     ok &= resolve(rt.library, "LiteRtRunCompiledModel", &api.run_compiled_model);
-    ok &= resolve(rt.library, "LiteRtCreateManagedTensorBuffer", &api.create_managed_tensor_buffer);
+    ok &= resolve(rt.library, "LiteRtGetCompiledModelInputBufferRequirements",
+                  &api.get_input_buffer_requirements);
+    ok &= resolve(rt.library, "LiteRtGetCompiledModelOutputBufferRequirements",
+                  &api.get_output_buffer_requirements);
+    ok &= resolve(rt.library, "LiteRtCreateManagedTensorBufferFromRequirements",
+                  &api.create_managed_tensor_buffer_from_requirements);
     ok &= resolve(rt.library, "LiteRtLockTensorBuffer", &api.lock_tensor_buffer);
     ok &= resolve(rt.library, "LiteRtUnlockTensorBuffer", &api.unlock_tensor_buffer);
     ok &= resolve(rt.library, "LiteRtDestroyTensorBuffer", &api.destroy_tensor_buffer);
@@ -168,20 +246,45 @@ bool loadRuntime(Runtime &rt) {
         setError("LiteRT runtime is missing symbols", missing != nullptr ? missing : "");
         return false;
     }
+    // Optional symbol: translates status codes to names in diagnostics.
+    if (void *symbol = dlsym(rt.library, "LiteRtGetStatusString"); symbol != nullptr) {
+        api.get_status_string = reinterpret_cast<FnGetStatusString>(symbol);
+    }
     return true;
 }
 
-/** 构造 NHWC 静态张量类型。 */
-RankedTensorType makeNhwcType(int batch, int height, int width, int channels) {
-    RankedTensorType type{};
-    type.element_type = ELEMENT_FLOAT32;
-    type.layout.rank = 4;
-    type.layout.has_strides = 0;
-    type.layout.dimensions[0] = batch;
-    type.layout.dimensions[1] = height;
-    type.layout.dimensions[2] = width;
-    type.layout.dimensions[3] = channels;
-    return type;
+/** 模型声明必须是连续的 FP32 NHWC [1, side, side, 3]。 */
+bool isExpectedTensor(const RankedTensorType &type, int side) {
+    const Layout &l = type.layout;
+    return type.element_type == ELEMENT_FLOAT32 && l.rank == 4 && l.has_strides == 0 &&
+           l.dimensions[0] == 1 && l.dimensions[1] == side && l.dimensions[2] == side &&
+           l.dimensions[3] == 3;
+}
+
+/** 供诊断日志打印真实张量类型，例如 `f32[1,256,256,3] strides=0`。 */
+std::string describeTensor(const RankedTensorType &type) {
+    const Layout &l = type.layout;
+    char buf[128];
+    int pos = std::snprintf(buf, sizeof(buf), "%s[",
+                       type.element_type == ELEMENT_FLOAT32 ? "f32" : "etype");
+    if (pos < 0) pos = 0;
+    for (uint32_t i = 0; i < l.rank && i < 8 && pos < static_cast<int>(sizeof(buf)) - 24; ++i) {
+        pos += std::snprintf(buf + pos, sizeof(buf) - static_cast<size_t>(pos), "%s%d", i == 0 ? "" : ",",
+                        l.dimensions[i]);
+    }
+    std::snprintf(buf + std::min(pos, static_cast<int>(sizeof(buf)) - 1),
+             sizeof(buf) - static_cast<size_t>(std::min(pos, static_cast<int>(sizeof(buf)) - 1)),
+             "] strides=%u",
+             static_cast<unsigned>(l.has_strides));
+    return std::string(buf);
+}
+
+/** 打印 nativeLibraryDir 里三个关键文件是否存在（权限不足/缺失一目了然）。 */
+bool fileReadable(const std::string &dir, const char *name) {
+    std::string path = dir;
+    if (!path.empty() && path.back() != '/') path += '/';
+    path += name;
+    return access(path.c_str(), R_OK) == 0;
 }
 
 /** 注册给 LiteRT 的取消回调：单个 tile 推理内部也能被打断。 */
@@ -275,6 +378,17 @@ bool initialize(const Config &config, std::string *error) {
     rt.tile = kTileSize;
     rt.cpu_only = config.cpu_only;
 
+    LOGI("init begin model=%s cache=%s libs=%s scale=%d padding=%d cpuOnly=%d",
+         config.model_path.c_str(),
+         config.cache_dir.c_str(),
+         config.library_dir.c_str(),
+         config.scale,
+         rt.padding,
+         rt.cpu_only ? 1 : 0);
+    LOGI("runtime files: libLiteRt.so=dlopen plugin=%d dispatch=%d",
+         fileReadable(config.library_dir, "libLiteRtCompilerPlugin_MediaTek.so") ? 1 : 0,
+         fileReadable(config.library_dir, "libLiteRtDispatch_MediaTek.so") ? 1 : 0);
+
     if (!loadRuntime(rt)) {
         const std::string detail = rt.error_detail;
         if (error != nullptr) *error = detail.empty() ? rt.error : (rt.error + ": " + detail);
@@ -306,19 +420,80 @@ bool initialize(const Config &config, std::string *error) {
         return fail("LiteRtSetOptionsHardwareAccelerators failed",
                     where("set_hw_accelerators", status));
     }
+    LOGI("environment/options ok; accel=%s", rt.cpu_only ? "CPU" : "NPU");
 
-    // 3) 模型 + 编译（NPU 首次同步编译，产物落 compiler-cache）。
+    // 3) 模型：签名/输入输出类型直接从模型读取（不硬编码），再编译。
     status = rt.api.create_model_from_file(rt.env, config.model_path.c_str(), &rt.model);
     if (status != STATUS_OK || rt.model == nullptr) {
         return fail("LiteRtCreateModelFromFile failed", where("create_model_from_file", status));
     }
 
+    LiteRtSignature signature = nullptr;
+    LiteRtTensor in_tensor = nullptr;
+    LiteRtTensor out_tensor = nullptr;
+    LiteRtParamIndex input_count = 0;
+    LiteRtParamIndex output_count = 0;
+    status = rt.api.get_model_signature(rt.model, 0, &signature);
+    if (status != STATUS_OK || signature == nullptr) {
+        return fail("LiteRtGetModelSignature failed", where("get_model_signature", status));
+    }
+    status = rt.api.get_num_signature_inputs(signature, &input_count);
+    if (status != STATUS_OK) {
+        return fail("LiteRtGetNumSignatureInputs failed", where("get_num_signature_inputs", status));
+    }
+    status = rt.api.get_num_signature_outputs(signature, &output_count);
+    if (status != STATUS_OK) {
+        return fail("LiteRtGetNumSignatureOutputs failed", where("get_num_signature_outputs", status));
+    }
+    if (input_count != 1 || output_count != 1) {
+        return fail("model must have exactly 1 input and 1 output",
+                    "inputs=" + std::to_string(input_count) +
+                        " outputs=" + std::to_string(output_count));
+    }
+    status = rt.api.get_signature_input_tensor(signature, 0, &in_tensor);
+    if (status != STATUS_OK || in_tensor == nullptr) {
+        return fail("LiteRtGetSignatureInputTensorByIndex failed",
+                    where("get_signature_input_tensor", status));
+    }
+    status = rt.api.get_signature_output_tensor(signature, 0, &out_tensor);
+    if (status != STATUS_OK || out_tensor == nullptr) {
+        return fail("LiteRtGetSignatureOutputTensorByIndex failed",
+                    where("get_signature_output_tensor", status));
+    }
+    RankedTensorType input_type{};
+    RankedTensorType output_type{};
+    status = rt.api.get_ranked_tensor_type(in_tensor, &input_type);
+    if (status != STATUS_OK) {
+        return fail("LiteRtGetRankedTensorType(input) failed",
+                    where("get_ranked_tensor_type_input", status));
+    }
+    status = rt.api.get_ranked_tensor_type(out_tensor, &output_type);
+    if (status != STATUS_OK) {
+        return fail("LiteRtGetRankedTensorType(output) failed",
+                    where("get_ranked_tensor_type_output", status));
+    }
+    const int out_hw = rt.tile * rt.scale;
+    LOGI("model io: input=%s output=%s",
+         describeTensor(input_type).c_str(),
+         describeTensor(output_type).c_str());
+    if (!isExpectedTensor(input_type, rt.tile)) {
+        return fail("model input tensor is not contiguous FP32 NHWC [1,256,256,3]",
+                    describeTensor(input_type));
+    }
+    if (!isExpectedTensor(output_type, out_hw)) {
+        return fail("model output tensor does not match the tile scale",
+                    describeTensor(output_type) + " expected [1," + std::to_string(out_hw) + "," +
+                        std::to_string(out_hw) + ",3]");
+    }
+
+    LOGI("compile begin (first MTK NPU compile can take seconds)");
     const auto compile_start = Clock::now();
     status = rt.api.create_compiled_model(rt.env, rt.model, rt.options, &rt.compiled);
     if (status != STATUS_OK || rt.compiled == nullptr) {
         return fail("LiteRtCreateCompiledModel failed", where("create_compiled_model", status));
     }
     const int64_t compile_ms = elapsedMs(compile_start);
+    LOGI("compile end ok compileMs=%lld", static_cast<long long>(compile_ms));
 
     // 4) 全量委托校验：NPU 模式必须全量，否则按失败处理（绝不把 CPU 回退冒充 NPU）。
     bool fully = false;
@@ -333,26 +508,37 @@ bool initialize(const Config &config, std::string *error) {
     // 5) 取消回调 —— 单个 tile 内部的长时间推理也能被打断。
     rt.api.set_cancellation(rt.compiled, nullptr, &checkCancelled);
 
-    // 6) 张量缓冲（HostMemory；输入/输出各一块，整页复用）。
-    const RankedTensorType input_type = makeNhwcType(1, rt.tile, rt.tile, 3);
-    const int out_hw = rt.tile * rt.scale;
-    const RankedTensorType output_type = makeNhwcType(1, out_hw, out_hw, 3);
-
+    // 6) 张量缓冲：按 compiled model 的 buffer requirements 创建（与 LiteRT/MTK
+    //    dispatch 的要求一致）。之前硬编码 BUFFER_HOST_MEMORY 是移植时与上游的差异，
+    //    在真正执行 NPU 时可能不满足 dispatch 的 buffer 类型/对齐约束。
+    LiteRtTensorBufferRequirements in_requirements = nullptr;
+    LiteRtTensorBufferRequirements out_requirements = nullptr;
+    status = rt.api.get_input_buffer_requirements(rt.compiled, 0, 0, &in_requirements);
+    if (status != STATUS_OK || in_requirements == nullptr) {
+        return fail("get input buffer requirements failed",
+                    where("get_input_buffer_requirements", status));
+    }
+    status = rt.api.get_output_buffer_requirements(rt.compiled, 0, 0, &out_requirements);
+    if (status != STATUS_OK || out_requirements == nullptr) {
+        return fail("get output buffer requirements failed",
+                    where("get_output_buffer_requirements", status));
+    }
     rt.input_bytes = static_cast<size_t>(rt.tile) * rt.tile * 3 * sizeof(float);
     rt.output_bytes = static_cast<size_t>(out_hw) * out_hw * 3 * sizeof(float);
 
-    status = rt.api.create_managed_tensor_buffer(rt.env, BUFFER_HOST_MEMORY, &input_type,
-                                                 rt.input_bytes, &rt.input_buffer);
+    status = rt.api.create_managed_tensor_buffer_from_requirements(
+        rt.env, &input_type, in_requirements, &rt.input_buffer);
     if (status != STATUS_OK || rt.input_buffer == nullptr) {
         return fail("create input tensor buffer failed",
-                    where("create_managed_tensor_buffer", status));
+                    where("create_managed_tensor_buffer_from_requirements", status));
     }
-    status = rt.api.create_managed_tensor_buffer(rt.env, BUFFER_HOST_MEMORY, &output_type,
-                                                 rt.output_bytes, &rt.output_buffer);
+    status = rt.api.create_managed_tensor_buffer_from_requirements(
+        rt.env, &output_type, out_requirements, &rt.output_buffer);
     if (status != STATUS_OK || rt.output_buffer == nullptr) {
         return fail("create output tensor buffer failed",
-                    where("create_managed_tensor_buffer", status));
+                    where("create_managed_tensor_buffer_from_requirements", status));
     }
+    LOGI("buffers created from requirements");
 
     rt.input_host.assign(rt.input_bytes / sizeof(float), 0.0f);
     rt.output_host.assign(rt.output_bytes / sizeof(float), 0.0f);
@@ -490,7 +676,12 @@ bool process(const uint8_t *rgba, int width, int height, std::vector<uint8_t> *o
                 return false;
             }
             std::memcpy(host, input_host, rt.input_bytes);
-            rt.api.unlock_tensor_buffer(rt.input_buffer);
+            status = rt.api.unlock_tensor_buffer(rt.input_buffer);
+            if (status != STATUS_OK) {
+                setError("unlock input buffer failed", where("unlock_tensor_buffer", status));
+                if (error != nullptr) *error = rt.error + ": " + rt.error_detail;
+                return false;
+            }
 
             // 3) 推理
             LiteRtTensorBuffer inputs[1] = {rt.input_buffer};
@@ -531,7 +722,12 @@ bool process(const uint8_t *rgba, int width, int height, std::vector<uint8_t> *o
                     q[3] = 255;
                 }
             }
-            rt.api.unlock_tensor_buffer(rt.output_buffer);
+            status = rt.api.unlock_tensor_buffer(rt.output_buffer);
+            if (status != STATUS_OK) {
+                setError("unlock output buffer failed", where("unlock_tensor_buffer", status));
+                if (error != nullptr) *error = rt.error + ": " + rt.error_detail;
+                return false;
+            }
 
             ++done;
             rt.progress.store(done * 100 / total_tiles, std::memory_order_relaxed);
@@ -561,6 +757,24 @@ void shutdown() {
     LOGI("shutdown");
 }
 
+std::string diag_logs() {
+    std::lock_guard<std::mutex> lock(g_ring_log_mutex);
+    std::string out;
+    char prefix[64];
+    for (const auto &entry : g_ring_log) {
+        std::snprintf(prefix,
+                 sizeof(prefix),
+                 "%lld|%c|%s|",
+                 static_cast<long long>(entry.wall_ms),
+                 entry.level,
+                 kTag);
+        out += prefix;
+        out += entry.message;
+        out += '\n';
+    }
+    return out;
+}
+
 }  // namespace litert_backend
 
 namespace litert_api {
@@ -573,12 +787,26 @@ const char *Api::firstMissing() const {
     if (set_hw_accelerators == nullptr) return "LiteRtSetOptionsHardwareAccelerators";
     if (create_model_from_file == nullptr) return "LiteRtCreateModelFromFile";
     if (destroy_model == nullptr) return "LiteRtDestroyModel";
+    if (get_model_signature == nullptr) return "LiteRtGetModelSignature";
+    if (get_num_signature_inputs == nullptr) return "LiteRtGetNumSignatureInputs";
+    if (get_num_signature_outputs == nullptr) return "LiteRtGetNumSignatureOutputs";
+    if (get_signature_input_tensor == nullptr) return "LiteRtGetSignatureInputTensorByIndex";
+    if (get_signature_output_tensor == nullptr) return "LiteRtGetSignatureOutputTensorByIndex";
+    if (get_ranked_tensor_type == nullptr) return "LiteRtGetRankedTensorType";
     if (create_compiled_model == nullptr) return "LiteRtCreateCompiledModel";
     if (destroy_compiled_model == nullptr) return "LiteRtDestroyCompiledModel";
     if (is_fully_accelerated == nullptr) return "LiteRtCompiledModelIsFullyAccelerated";
     if (set_cancellation == nullptr) return "LiteRtSetCompiledModelCancellationFunction";
     if (run_compiled_model == nullptr) return "LiteRtRunCompiledModel";
-    if (create_managed_tensor_buffer == nullptr) return "LiteRtCreateManagedTensorBuffer";
+    if (get_input_buffer_requirements == nullptr) {
+        return "LiteRtGetCompiledModelInputBufferRequirements";
+    }
+    if (get_output_buffer_requirements == nullptr) {
+        return "LiteRtGetCompiledModelOutputBufferRequirements";
+    }
+    if (create_managed_tensor_buffer_from_requirements == nullptr) {
+        return "LiteRtCreateManagedTensorBufferFromRequirements";
+    }
     if (lock_tensor_buffer == nullptr) return "LiteRtLockTensorBuffer";
     if (unlock_tensor_buffer == nullptr) return "LiteRtUnlockTensorBuffer";
     if (destroy_tensor_buffer == nullptr) return "LiteRtDestroyTensorBuffer";

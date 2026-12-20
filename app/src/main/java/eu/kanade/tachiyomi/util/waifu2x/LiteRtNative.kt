@@ -33,6 +33,8 @@ internal object LiteRtNative {
 
     private external fun nativeVersion(): String
 
+    private external fun nativeGetLogs(): String?
+
     private external fun nativeProbeRuntime(): Boolean
 
     private external fun nativeInitialize(
@@ -72,6 +74,12 @@ internal object LiteRtNative {
 
     /** 后端版本串；未加载返回 null。 */
     fun version(): String? = if (isLoaded) runCatching { nativeVersion() }.getOrNull() else null
+
+    /**
+     * 原生日志环文本（`<epochMillis>|<level>|<tag>|<message>` 每行一条）。
+     * 由 [Waifu2x.nativeLogs] 合并进导出诊断日志，格式与 waifu2x-jni 的 native log ring 一致。
+     */
+    fun logs(): String = if (!isLoaded) "" else runCatching { nativeGetLogs().orEmpty() }.getOrDefault("")
 
     /**
      * 三个运行时库是否都随包存在且可 open。

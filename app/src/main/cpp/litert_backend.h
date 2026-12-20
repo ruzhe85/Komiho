@@ -78,4 +78,10 @@ const char *last_error();
 
 const char *last_error_detail();
 
+/**
+ * 进程内原生日志环文本，每行 `<epochMillis>|<level>|<tag>|<message>`
+ * （与 waifu2x_jni 的 native_log.h 格式一致，由 DiagnosticLogBuffer 合并进导出日志）。
+ */
+std::string diag_logs();
+
 }  // namespace litert_backend

@@ -60,6 +60,13 @@ Java_eu_kanade_tachiyomi_util_waifu2x_LiteRtNative_nativeVersion(JNIEnv *env, jo
     return env->NewStringUTF(kBackendVersion);
 }
 
+/** 原生日志环快照，供 Kotlin 合并进导出诊断日志（格式同 native_log.h）。 */
+extern "C" JNIEXPORT jstring JNICALL
+Java_eu_kanade_tachiyomi_util_waifu2x_LiteRtNative_nativeGetLogs(JNIEnv *env, jobject) {
+    const std::string logs = litert_backend::diag_logs();
+    return toString(env, logs);
+}
+
 /**
  * 运行时是否齐备（三个 .so 都在包内且可加载）。
  * ⚠️ true **不代表 NPU 可用** —— 那要 `nativeInitialize` 成功且 `nativeIsActive()` 为真。
