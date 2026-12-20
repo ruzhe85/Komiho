@@ -141,8 +141,9 @@ object Waifu2x {
      * 2026-12-20 v6: MediaTek LiteRT models were re-exported — FP16 weights folded to
      * FLOAT32 constants (no DEQUANTIZE) and the rank-6 pixel-shuffle tail rewritten to a
      * rank-4 chain, because MediaTek's NeuroPilot compiler rejects both. Bumping forces
-     * the stale `no_backup/mediatek-npu/<id>/*.tflite` copies to be re-extracted from the
-     * updated plugin APK; without this bump the extracted file would keep the old model.
+     * the stale extracted `.tflite` copies under `no_backup/mediatek-npu/<id>/` to be
+     * re-extracted from the updated plugin APK; without this bump the extracted file
+     * would keep the old model.
      */
     private const val MODEL_CACHE_VERSION = "6"
 
