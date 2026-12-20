@@ -675,9 +675,9 @@
     <string name="action_show_manga">顯示作品</string>
     <string name="pref_landscape_zoom">自動放大跨頁掃描</string>
     <string name="pref_navigate_pan">導覽寬頁時先平移後翻頁</string>
-    <string name="pref_panel_reading">分鏡閱讀（測試）</string>
+    <string name="pref_panel_reading">頁漫分鏡閱讀</string>
     <string name="pref_panel_reading_summary">點擊後逐格閱讀頁面上的分鏡；偵測不可靠時自動退回整頁。</string>
-    <string name="pref_webtoon_panel_reading">條漫分鏡閱讀（測試）</string>
+    <string name="pref_webtoon_panel_reading">條漫分鏡閱讀</string>
     <string name="pref_webtoon_panel_reading_summary">依白色間隔切分條漫並逐格閱讀，跨頁分鏡會自動合併。</string>
     <string name="pref_webtoon_panel_animation">分鏡動畫</string>
     <string name="pref_webtoon_panel_animation_off">關閉</string>
@@ -685,7 +685,7 @@
     <string name="pref_webtoon_panel_animation_cover">覆蓋</string>
     <string name="pref_webtoon_panel_animation_ease_out">緩出</string>
     <string name="pref_panel_ordering">分鏡排列方式</string>
-    <string name="pref_panel_preview">新頁分鏡預覽</string>
+    <string name="pref_panel_preview">分鏡預覽</string>
     <string name="pref_panel_preview_summary">進入新頁時先顯示整頁分鏡框，點擊後再逐格進入；關閉後直接進入第一個分鏡。</string>
     <string name="panel_ordering_auto">自動</string>
     <string name="panel_ordering_row">逐行/橫向</string>

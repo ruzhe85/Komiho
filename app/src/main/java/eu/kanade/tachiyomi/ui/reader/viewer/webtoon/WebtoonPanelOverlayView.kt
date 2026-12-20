@@ -64,15 +64,26 @@ internal class WebtoonPanelOverlayView(context: Context) : View(context) {
         textAlign = Paint.Align.CENTER
         textSize = 13f * scaledDensity
     }
-    private val exitBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.argb(105, 255, 255, 255)
-        style = Paint.Style.FILL
+    private val exitOutlinePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.rgb(45, 45, 45)
+        style = Paint.Style.STROKE
+        strokeWidth = 4.4f * density
+        strokeCap = Paint.Cap.ROUND
     }
     private val exitIconPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.rgb(235, 235, 235)
         style = Paint.Style.STROKE
         strokeWidth = 1.8f * density
         strokeCap = Paint.Cap.ROUND
+    }
+    private val enhanceBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = 0x99000000.toInt()
+        style = Paint.Style.FILL
+    }
+    private val enhanceTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.WHITE
+        textSize = 11f * scaledDensity
+        typeface = android.graphics.Typeface.DEFAULT_BOLD
     }
 
     private var slices: List<WebtoonPanelRenderSlice> = emptyList()
@@ -105,6 +116,7 @@ internal class WebtoonPanelOverlayView(context: Context) : View(context) {
         )
     }
     private var exitPressed = false
+    private var enhanceStatusText: String? = null
     private var downX = 0f
     private var downY = 0f
     private var lastY = 0f
@@ -132,7 +144,14 @@ internal class WebtoonPanelOverlayView(context: Context) : View(context) {
         scrollY = 0f
         contentHeightValue = 0f
         exitPressed = false
+        enhanceStatusText = null
         visibility = VISIBLE
+        invalidate()
+    }
+
+    fun setEnhanceStatus(text: String?) {
+        if (enhanceStatusText == text) return
+        enhanceStatusText = text
         invalidate()
     }
 
@@ -210,6 +229,7 @@ internal class WebtoonPanelOverlayView(context: Context) : View(context) {
         scrollY = 0f
         contentHeightValue = 0f
         exitPressed = false
+        enhanceStatusText = null
         visibility = GONE
         invalidate()
     }
@@ -372,6 +392,7 @@ internal class WebtoonPanelOverlayView(context: Context) : View(context) {
         }
         drawExitButton(canvas)
         PaperPageTexture.drawOver(canvas, width, height)
+        drawEnhanceStatus(canvas)
     }
 
     private fun panelBaseStart(totalHeight: Float): Float =
@@ -415,11 +436,34 @@ internal class WebtoonPanelOverlayView(context: Context) : View(context) {
 
     private fun drawExitButton(canvas: Canvas) {
         val rect = exitButtonRect()
-        exitBgPaint.color = Color.argb(if (exitPressed) 170 else 105, 255, 255, 255)
-        canvas.drawRoundRect(rect, 6f * density, 6f * density, exitBgPaint)
         val inset = 7f * density
-        canvas.drawLine(rect.left + inset, rect.top + inset, rect.right - inset, rect.bottom - inset, exitIconPaint)
-        canvas.drawLine(rect.right - inset, rect.top + inset, rect.left + inset, rect.bottom - inset, exitIconPaint)
+        val left = rect.left + inset
+        val top = rect.top + inset
+        val right = rect.right - inset
+        val bottom = rect.bottom - inset
+        exitOutlinePaint.alpha = if (exitPressed) 190 else 255
+        canvas.drawLine(left, top, right, bottom, exitOutlinePaint)
+        canvas.drawLine(right, top, left, bottom, exitOutlinePaint)
+        exitIconPaint.alpha = if (exitPressed) 150 else 255
+        canvas.drawLine(left, top, right, bottom, exitIconPaint)
+        canvas.drawLine(right, top, left, bottom, exitIconPaint)
+    }
+
+    private fun drawEnhanceStatus(canvas: Canvas) {
+        val text = enhanceStatusText ?: return
+        if (text.isEmpty()) return
+        val padH = 6f * density
+        val padV = 2f * density
+        val margin = 8f * density
+        val metrics = enhanceTextPaint.fontMetrics
+        val textHeight = metrics.descent - metrics.ascent
+        val textWidth = enhanceTextPaint.measureText(text)
+        val left = margin
+        val bottom = height - margin
+        val top = bottom - textHeight - padV * 2f
+        val right = left + textWidth + padH * 2f
+        canvas.drawRoundRect(left, top, right, bottom, 4f * density, 4f * density, enhanceBgPaint)
+        canvas.drawText(text, left + padH, bottom - padV - metrics.descent, enhanceTextPaint)
     }
 
     private fun exitButtonRect(): RectF {

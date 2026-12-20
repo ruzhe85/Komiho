@@ -227,9 +227,13 @@ open class ReaderPageImageView @JvmOverloads constructor(
         panelCardOverlay.onExitPanel = onPanelCardExit
         panelCardOverlay.backgroundColorProvider = panelCardBackgroundColor
         panelCardOverlay.show(bitmap, panel, index, total)
+        panelCardOverlay.setEnhanceStatus(panelEnhanceStatusText)
         panelCardOverlay.bringToFront()
         onPanelCardProgressChanged?.invoke(index, total)
     }
+
+    /** 面板分镜模式下同时显示超分角标（去掉输出分辨率）。 */
+    private var panelEnhanceStatusText: String? = null
 
     /** 分镜卡片内点击“整页”回到整页预览；由 PagerPageHolder 注入。 */
     var onPanelCardExit: (() -> Unit)? = null
@@ -460,6 +464,8 @@ open class ReaderPageImageView @JvmOverloads constructor(
         currentDisplayedBitmap = (drawable as? BitmapDrawable)?.bitmap
         // MihonSY: hide any leftover enhancement status from the previous image.
         enhanceStatusView?.visibility = View.GONE
+        panelEnhanceStatusText = null
+        panelCardOverlay.setEnhanceStatus(null)
         if (drawable is Animatable) {
             prepareAnimatedImageView()
             setAnimatedImage(drawable, config)
@@ -483,6 +489,8 @@ open class ReaderPageImageView @JvmOverloads constructor(
         )
         // MihonSY: hide any leftover enhancement status from the previous image.
         enhanceStatusView?.visibility = View.GONE
+        panelEnhanceStatusText = null
+        panelCardOverlay.setEnhanceStatus(null)
         if (isAnimated) {
             prepareAnimatedImageView()
             setAnimatedImage(source, config)
@@ -561,45 +569,32 @@ open class ReaderPageImageView @JvmOverloads constructor(
         val preferences = Injekt.get<ReaderPreferences>()
         if (preferences.enhancementMode.get() == 0 || !preferences.showEnhancementStatus.get()) return
         val tv = ensureEnhanceStatusView()
-        tv.text = if (success) {
+        val badgeText = if (success) {
             String.format(
                 java.util.Locale.US,
-                "%s %.1fs%s",
-                engineLabel(pageIndex),
+                "%s %.1fs",
+                enhancementEngineLabel(pageIndex),
                 elapsedMillis / 1000f,
-                // Komiho (2026-09-26): 附输出分辨率（如 1080×1620）—— 降采样核/开关排障时
-                // 直接看最终出图尺寸，不用再猜链路走到哪一步。
-                output?.let { " $it" }.orEmpty(),
             )
         } else {
             context.getString(R.string.reader_enhancement_skipped)
         }
-        tv.visibility = View.VISIBLE
-    }
-
-    /**
-     * Komiho: engine tag for the badge. CPU 档（Lanczos3 / Catmull-Rom）本身就是 CPU，直接标
-     * `CPU OK`；AI 档要看原生侧真正跑的是哪台引擎 —— 见 [Waifu2x.engineFor]。
-     *
-     * 2026-09-19：按**页号**取引擎，而不是读全局 `lastEngine`。增强是并发跑的（预取 + 当前页），
-     * 全局槽会被别的页覆盖 —— 曾导致「明明跑的是 NPU，角标却显示 CPU OK」。
-     */
-    private fun engineLabel(pageIndex: Int): String =
-        when (Injekt.get<ReaderPreferences>().enhancementMode.get()) {
-            // CPU resampler modes (2 = Lanczos3, 3 = Catmull-Rom) never touch the native engines.
-            2, 3 -> "CPU OK"
-            else -> when (Waifu2x.engineFor(pageIndex)) {
-                // 骁龙 HTP 与 MTK APU 都算 NPU —— 两者都已校验「全量委托」，不会把 CPU 回退
-                // 标成 NPU（见 QNN/LiteRT 的初始化分支）。
-                Waifu2x.EngineKind.QNN_HTP -> "NPU OK"
-                Waifu2x.EngineKind.LITERT_NPU -> "NPU OK"
-                Waifu2x.EngineKind.NCNN_VULKAN -> "GPU OK"
-                // Komiho (2026-10-25): NONE 不再表示「CPU 兜底」—— 那条路径已删除。
-                // 它现在只表示「本页没有 AI 结果」，此时 `success` 必为 false、角标走
-                // 「跳过」文案，这里的值只是兜底，不再冒充 CPU 完成。
-                Waifu2x.EngineKind.NONE -> "SKIP"
-            }
+        tv.text = if (success) {
+            // Komiho (2026-09-26): 附输出分辨率（如 1080×1620）—— 降采样核/开关排障时
+            // 直接看最终出图尺寸，不用再猜链路走到哪一步。
+            badgeText + output?.let { " $it" }.orEmpty()
+        } else {
+            badgeText
         }
+        tv.visibility = View.VISIBLE
+        val panelStatus = if (success && !skipEnhance) {
+            enhancementEngineLabel(pageIndex)
+        } else {
+            "SKIP"
+        }
+        panelEnhanceStatusText = panelStatus
+        panelCardOverlay.setEnhanceStatus(panelStatus)
+    }
     // MihonSY <--
 
     /**
@@ -1071,3 +1066,27 @@ internal fun isStandardImageStream(source: BufferedSource): Boolean {
         false
     }
 }
+
+/**
+ * Komiho: engine tag for the badge. CPU 档（Lanczos3 / Catmull-Rom）本身就是 CPU，直接标
+ * `CPU OK`；AI 档要看原生侧真正跑的是哪台引擎 —— 见 [Waifu2x.engineFor]。
+ *
+ * 2026-09-19：按**页号**取引擎，而不是读全局 `lastEngine`。增强是并发跑的（预取 + 当前页），
+ * 全局槽会被别的页覆盖 —— 曾出现「明明跑的是 NPU，角标却显示 CPU OK」。
+ */
+internal fun enhancementEngineLabel(pageIndex: Int): String =
+    when (Injekt.get<ReaderPreferences>().enhancementMode.get()) {
+        // CPU resampler modes (2 = Lanczos3, 3 = Catmull-Rom) never touch the native engines.
+        2, 3 -> "CPU OK"
+        else -> when (Waifu2x.engineFor(pageIndex)) {
+            // 骁龙 HTP 与 MTK APU 都算 NPU —— 两者都已校验「全量委托」，不会把 CPU 回退
+            // 标成 NPU（见 QNN/LiteRT 的初始化分支）。
+            Waifu2x.EngineKind.QNN_HTP -> "NPU OK"
+            Waifu2x.EngineKind.LITERT_NPU -> "NPU OK"
+            Waifu2x.EngineKind.NCNN_VULKAN -> "GPU OK"
+            // Komiho (2026-10-25): NONE 不再表示「CPU 兜底」—— 那条路径已删除。
+            // 它现在只表示「本页没有 AI 结果」，此时 `success` 必为 false、角标走
+            // 「跳过」文案，这里的值只是兜底，不再冒充 CPU 完成。
+            Waifu2x.EngineKind.NONE -> "SKIP"
+        }
+    }

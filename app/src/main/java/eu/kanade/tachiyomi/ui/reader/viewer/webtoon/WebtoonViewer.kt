@@ -49,8 +49,11 @@ import eu.kanade.tachiyomi.ui.reader.panel.WebtoonPanelSlice
 import eu.kanade.tachiyomi.ui.reader.setting.ReaderPreferences
 import eu.kanade.tachiyomi.ui.reader.viewer.Viewer
 import eu.kanade.tachiyomi.ui.reader.viewer.ViewerNavigation.NavigationRegion
+import eu.kanade.tachiyomi.ui.reader.viewer.enhancementEngineLabel
 import eu.kanade.tachiyomi.ui.reader.viewer.isStandardImageStream
+import eu.kanade.tachiyomi.util.EnhanceTimings
 import eu.kanade.tachiyomi.util.system.EinkMotion
+import eu.kanade.tachiyomi.util.waifu2x.Waifu2x
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -138,6 +141,7 @@ class WebtoonViewer(
     private var panelEnhanceJob: Job? = null
     private var panelEnhanceSignal: Channel<Unit>? = null
     private val panelHandoffBitmaps = HashMap<ReaderPage, Bitmap>()
+    private val panelEnhanceStatusByPage = HashMap<Int, String>()
     @Volatile
     private var panelTransitionActive = false
     private val panelDeferredRecycles = ArrayList<Bitmap>()
@@ -508,6 +512,7 @@ class WebtoonViewer(
         panelPages.addAll(pages)
         panelChapterBreaks.clear()
         panelPreloadRequestedChapter = null
+        panelEnhanceStatusByPage.clear()
         panelProfiles.clear()
         panels = emptyList()
         currentPanelIndex = -1
@@ -603,6 +608,7 @@ class WebtoonViewer(
                 durationMs = if (direction != 0) duration else 0,
                 style = style,
             )
+            updatePanelEnhanceStatus(panel)
             notifyPanelPageLoaded(panel)
             trimPanelCachesForPanel(panel)
             schedulePanelEnhancements(index)
@@ -624,6 +630,7 @@ class WebtoonViewer(
                     val cached = buildPanelRenderFromCache(panel)
                     if (cached != null) {
                         panelTransitionActive = panelOverlay.showPanel(cached)
+                        updatePanelEnhanceStatus(panel)
                         notifyPanelPageLoaded(panel)
                         trimPanelCachesForPanel(panel)
                     } else {
@@ -634,6 +641,7 @@ class WebtoonViewer(
                 // 原图解码期间后台超分可能已经完成，显示前再取一次缓存里的最新结果。
                 val finalRender = buildPanelRenderFromCache(panel) ?: render
                 panelTransitionActive = panelOverlay.showPanel(finalRender)
+                updatePanelEnhanceStatus(panel)
                 notifyPanelPageLoaded(panel)
                 trimPanelCachesForPanel(panel)
             }
@@ -841,6 +849,13 @@ class WebtoonViewer(
      * 分镜专用整页增强解码：与 holder 走同一条 Coil 增强链，
      * 但不依赖 RecyclerView 的 holder 生命周期，也不会因切格被取消。
      */
+    private data class PanelEnhancedDecode(
+        val bitmap: Bitmap,
+        val enhanced: Boolean,
+        val skipped: Boolean,
+        val aborted: Boolean,
+    )
+
     private suspend fun decodePanelEnhancedPage(
         page: ReaderPage,
         pageIndex: Int,
@@ -848,7 +863,7 @@ class WebtoonViewer(
         cropAggressive: Boolean,
         profiles: Map<Int, WebtoonPanelDetector.PageProfile>,
         pageWidth: Int,
-    ): Bitmap? {
+    ): PanelEnhancedDecode? {
         val enhanced = readerPreferences.enhancementMode.get() != 0 && !page.skipEnhance
         val source = runCatching {
             val streamFn = page.stream ?: return@runCatching null
@@ -872,7 +887,42 @@ class WebtoonViewer(
             .build()
         val result = runCatching { activity.imageLoader.execute(request) }.getOrNull()
         val bitmap = ((result as? SuccessResult)?.image as? BitmapImage)?.bitmap
-        return bitmap?.takeIf { !it.isRecycled }
+            ?.takeIf { !it.isRecycled } ?: return null
+        val skipped = EnhanceTimings.takeSkipped(pageIndex)
+        val timing = EnhanceTimings.take(pageIndex)
+        val aborted = !skipped && timing == null &&
+            (EnhanceTimings.hasInterrupted(pageIndex) || Waifu2x.wasAborted(pageIndex))
+        return PanelEnhancedDecode(bitmap, enhanced, skipped, aborted)
+    }
+
+    private fun panelEnhanceStatusEnabled(): Boolean =
+        readerPreferences.enhancementMode.get() != 0 && readerPreferences.showEnhancementStatus.get()
+
+    private fun panelEnhanceStatusText(pageIndex: Int, decoded: PanelEnhancedDecode): String {
+        val success = decoded.enhanced && !decoded.skipped && !decoded.aborted
+        return if (success) enhancementEngineLabel(pageIndex) else "SKIP"
+    }
+
+    private fun updatePanelEnhanceStatus(panel: WebtoonPanel) {
+        val status = if (panelEnhanceStatusEnabled()) {
+            val pages = panel.slices.map { it.pageIndex }.distinct()
+            val displayedEnhanced = synchronized(panelBitmapLock) {
+                panelBitmapCacheOpen &&
+                    pages.isNotEmpty() &&
+                    pages.all { panelEnhancedCache.containsKey(it) }
+            }
+            if (!displayedEnhanced) {
+                // 超分尚未完成的原图占位阶段
+                "SKIP"
+            } else {
+                pages.firstNotNullOfOrNull { panelEnhanceStatusByPage[it] }
+                    ?: pages.firstOrNull()?.let { enhancementEngineLabel(it) }
+                    ?: "SKIP"
+            }
+        } else {
+            null
+        }
+        panelOverlay.setEnhanceStatus(status)
     }
 
     private fun panelPageWidthPx(): Int {
@@ -995,9 +1045,10 @@ class WebtoonViewer(
         val profiles = HashMap(panelProfiles)
         if (!ensurePageReady(page)) return
         if (!panelModeActive) return
-        val bitmap = withIOContext {
+        val decoded = withIOContext {
             decodePanelEnhancedPage(page, pageIndex, cropBorders, cropAggressive, profiles, pageWidth)
         } ?: return
+        val bitmap = decoded.bitmap
         var stored: Bitmap? = null
         try {
             currentCoroutineContext().ensureActive()
@@ -1007,6 +1058,9 @@ class WebtoonViewer(
             if (stillNeeded) {
                 stored = storePanelBitmap(panelEnhancedCache, pageIndex, bitmap)
                 if (stored != null) {
+                    if (panelEnhanceStatusEnabled()) {
+                        panelEnhanceStatusByPage[pageIndex] = panelEnhanceStatusText(pageIndex, decoded)
+                    }
                     val keep = synchronized(panelBitmapLock) { panelWantedPages.toSet() }
                     trimPanelBitmapCache(panelEnhancedCache, PANEL_ENHANCED_CACHE_LIMIT, keep)
                     refreshCurrentPanelAfterEnhance(pageIndex)
@@ -1025,6 +1079,7 @@ class WebtoonViewer(
         if (panel.slices.none { it.pageIndex == pageIndex }) return
         val render = buildPanelRenderFromCache(panel) ?: return
         panelOverlay.updatePanel(render)
+        updatePanelEnhanceStatus(panel)
         notifyPanelPageLoaded(panel)
         trimPanelCachesForPanel(panel)
     }
@@ -1273,6 +1328,7 @@ class WebtoonViewer(
         pendingPanelStep = 0
         panelPreloadRequestedChapter = null
         panelChapterBreaks.clear()
+        panelEnhanceStatusByPage.clear()
         frame.interactEnabled = true
         recycler.suppressLayout(false)
         panelDetectJob?.cancel()
