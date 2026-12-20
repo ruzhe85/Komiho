@@ -1432,7 +1432,7 @@ class WebtoonViewer(
         val profile = panelProfiles[pageIndex]
         val adapterPos = adapter.items.indexOf(page)
         val boundHeight = if (adapterPos >= 0) {
-            layoutManager.findViewByPosition(adapterPos)?.height?.takeIf { it > 0 }
+            layoutManager.findViewByPosition(adapterPos)?.height?.takeIf { it > 0 }?.toFloat()
         } else {
             null
         }
