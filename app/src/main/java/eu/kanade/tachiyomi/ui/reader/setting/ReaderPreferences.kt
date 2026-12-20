@@ -200,6 +200,12 @@ class ReaderPreferences(
         false,
     )
 
+    /** Komiho: 条漫分镜阅读的独立动画样式（0=关闭 / 1=平移 / 2=覆盖 / 3=缓出）。 */
+    val webtoonPanelAnimation: Preference<Int> = preferenceStore.getInt(
+        "pref_webtoon_panel_animation",
+        WEBTOON_PANEL_ANIMATION_SLIDE,
+    )
+
     /** Komiho: 分镜排列策略（0 = 自动 / 1 = 普通页漫逐行 / 2 = 四格竖列）。 */
     val panelOrderingMode: Preference<Int> = preferenceStore.getInt(
         "pref_panel_ordering_mode",
@@ -822,6 +828,18 @@ class ReaderPreferences(
         // 实际时长 = (|距离| / 可视高度 + 1) × 该值，因此同一档位下距离越长越慢。
         val PageTransitionsV2Speeds = listOf(50, 100, 150, 200)
         const val PAGE_TRANSITIONS_V2_SPEED_DEFAULT = 100
+
+        // Komiho: 条漫分镜阅读独立动画（平移/覆盖沿用页漫横向，缓出纵向）。
+        const val WEBTOON_PANEL_ANIMATION_OFF = 0
+        const val WEBTOON_PANEL_ANIMATION_SLIDE = 1
+        const val WEBTOON_PANEL_ANIMATION_COVER = 2
+        const val WEBTOON_PANEL_ANIMATION_EASE_OUT = 3
+        val WebtoonPanelAnimationStyles = listOf(
+            MR.strings.pref_webtoon_panel_animation_off,
+            MR.strings.pref_webtoon_panel_animation_slide,
+            MR.strings.pref_webtoon_panel_animation_cover,
+            MR.strings.pref_webtoon_panel_animation_ease_out,
+        )
 
         // MihonSY image enhancement -->
         // index: 0 Off / 1 Anime4K (disabled) / 2 Lanczos3 / 3 Catmull-Rom / 4 Spline36 (disabled)

@@ -179,6 +179,7 @@ object WebtoonPanelDetector {
     fun detect(
         profiles: List<PageProfile>,
         minGapPx: Int = MIN_GAP_PX,
+        chapterBreakBeforePages: Set<Int> = emptySet(),
     ): List<WebtoonPanel> {
         val ordered = profiles.sortedBy { it.pageIndex }
         val result = ArrayList<MutableList<WebtoonPanelSlice>>()
@@ -204,6 +205,7 @@ object WebtoonPanelDetector {
                     previousPanel != null &&
                     previousPanel!!.size < MAX_CROSS_PAGE_SLICES &&
                     previousPageIndex == profile.pageIndex - 1 &&
+                    profile.pageIndex !in chapterBreakBeforePages &&
                     previousTrailingWhite + profile.leadingWhiteRows < minGapPx * CROSS_PAGE_GAP_FACTOR
                 if (canMerge) {
                     previousPanel!!.add(slice)

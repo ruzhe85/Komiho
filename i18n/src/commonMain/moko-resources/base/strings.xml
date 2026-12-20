@@ -523,6 +523,11 @@
     <string name="pref_panel_reading_summary">Tap to move through panels detected on the page. Falls back to whole-page reading when detection is unreliable.</string>
     <string name="pref_webtoon_panel_reading">Webtoon panel reading (test)</string>
     <string name="pref_webtoon_panel_reading_summary">Split webtoon pages by white gaps and read one panel at a time, merging panels that span pages.</string>
+    <string name="pref_webtoon_panel_animation">Panel reading animation</string>
+    <string name="pref_webtoon_panel_animation_off">Off</string>
+    <string name="pref_webtoon_panel_animation_slide">Slide</string>
+    <string name="pref_webtoon_panel_animation_cover">Cover</string>
+    <string name="pref_webtoon_panel_animation_ease_out">Ease out</string>
     <string name="pref_panel_ordering">Panel order</string>
     <string name="pref_panel_preview">Preview panels on new page</string>
     <string name="pref_panel_preview_summary">Show all panel boxes on a new page before entering panels. Turn off to start directly in the first panel.</string>

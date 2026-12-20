@@ -90,6 +90,11 @@ class WebtoonConfig(
     var pageTransitionsV2SpeedMs: Int = readerPreferences.pageTransitionsV2Speed.get()
         private set
 
+    /** Komiho: 条漫分镜阅读独立动画样式（不改位图输出，切换无需重建）。 */
+    var webtoonPanelAnimationStyle: Int = readerPreferences.webtoonPanelAnimation.get()
+        .coerceIn(0, ReaderPreferences.WEBTOON_PANEL_ANIMATION_EASE_OUT)
+        private set
+
     var continuousCropBorders = false
         private set
 
@@ -214,6 +219,15 @@ class WebtoonConfig(
                     pageTransitionsV2SpeedMs = ReaderPreferences.PageTransitionsV2Speeds
                         .firstOrNull { it == speed }
                         ?: ReaderPreferences.PAGE_TRANSITIONS_V2_SPEED_DEFAULT
+                },
+            )
+        readerPreferences.webtoonPanelAnimation
+            .register(
+                { style ->
+                    webtoonPanelAnimationStyle = style.coerceIn(
+                        0,
+                        ReaderPreferences.WEBTOON_PANEL_ANIMATION_EASE_OUT,
+                    )
                 },
             )
         // SY <--

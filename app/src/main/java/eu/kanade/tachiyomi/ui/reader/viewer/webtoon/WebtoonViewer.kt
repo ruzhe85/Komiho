@@ -39,6 +39,7 @@ import eu.kanade.tachiyomi.data.download.DownloadManager
 import eu.kanade.tachiyomi.source.model.Page
 import eu.kanade.tachiyomi.ui.reader.ReaderActivity
 import eu.kanade.tachiyomi.ui.reader.model.ChapterTransition
+import eu.kanade.tachiyomi.ui.reader.model.ReaderChapter
 import eu.kanade.tachiyomi.ui.reader.model.ReaderPage
 import eu.kanade.tachiyomi.ui.reader.model.ViewerChapters
 import eu.kanade.tachiyomi.ui.reader.panel.WebtoonPanel
@@ -119,7 +120,9 @@ class WebtoonViewer(
     private var panelLoadJob: Job? = null
     private var panelExtending = false
     private var pendingPanelStep = 0
-    private var panelPages: List<ReaderPage> = emptyList()
+    private val panelPages = ArrayList<ReaderPage>()
+    private val panelChapterBreaks = HashSet<Int>()
+    private var panelPreloadRequestedChapter: ReaderChapter? = null
     private val panelProfiles = HashMap<Int, WebtoonPanelDetector.PageProfile>()
     private var panelRangeStart = 0
     private var panelRangeEnd = -1
@@ -432,6 +435,59 @@ class WebtoonViewer(
     private fun panelCropAggressive(): Boolean =
         config.imageCropBordersAggressive && panelCropBorders()
 
+    private fun panelNextChapterAfter(lastChapter: ReaderChapter): ReaderChapter? {
+        val chapters = activity.viewModel.state.value.viewerChapters ?: return null
+        val candidate = when {
+            chapters.currChapter === lastChapter -> chapters.nextChapter
+            chapters.prevChapter === lastChapter -> chapters.currChapter
+            else -> chapters.nextChapter
+        }
+        return candidate?.takeIf { it !== lastChapter }
+    }
+
+    private fun appendPanelChapter(chapterPages: List<ReaderPage>, allowPrefetch: Boolean): Boolean {
+        if (chapterPages.isEmpty() || panelPages.isEmpty()) return false
+        val chapter = chapterPages.first().chapter
+        if (panelPages.any { it.chapter === chapter }) return false
+        panelChapterBreaks += panelPages.size
+        panelPages.addAll(chapterPages)
+        if (panelPreloadRequestedChapter === chapter) panelPreloadRequestedChapter = null
+        if (allowPrefetch && panelModeActive) {
+            maybePrefetchPanelRange()
+        }
+        return true
+    }
+
+    private fun appendLoadedNextPanelChapters(allowPrefetch: Boolean) {
+        if (!panelModeActive || panelPages.isEmpty()) return
+        val lastChapter = panelPages.last().chapter
+        val next = panelNextChapterAfter(lastChapter) ?: return
+        if (panelPages.any { it.chapter === next }) return
+        val pages = next.pages ?: return
+        appendPanelChapter(pages, allowPrefetch)
+    }
+
+    /** 接近当前已加载章节末尾时预加载下一话，实现分镜模式下的无缝续章。 */
+    private fun maybePreloadNextPanelChapter() {
+        if (!panelModeActive || panelPages.isEmpty()) return
+        val lastChapter = panelPages.last().chapter
+        val next = panelNextChapterAfter(lastChapter) ?: return
+        if (panelPages.any { it.chapter === next }) return
+        next.pages?.let { pages ->
+            appendPanelChapter(pages, allowPrefetch = true)
+            return
+        }
+        val panel = panels.getOrNull(currentPanelIndex) ?: return
+        val lastSlicePage = panel.slices.lastOrNull()?.pageIndex ?: return
+        val chapterEndIndex = panelPages.indexOfLast { it.chapter === lastChapter }
+        val nearEnd = lastSlicePage >= chapterEndIndex - 1 ||
+            panelRangeEnd >= chapterEndIndex - 1
+        if (!nearEnd) return
+        if (panelPreloadRequestedChapter === next) return
+        panelPreloadRequestedChapter = next
+        activity.requestPreloadChapter(next)
+    }
+
     private fun setPanelReadingEnabled(enabled: Boolean) {
         if (enabled == panelModeActive) return
         if (!enabled) {
@@ -448,7 +504,10 @@ class WebtoonViewer(
     }
 
     private fun startPanelMode(pages: List<ReaderPage>, currentIndex: Int) {
-        panelPages = pages
+        panelPages.clear()
+        panelPages.addAll(pages)
+        panelChapterBreaks.clear()
+        panelPreloadRequestedChapter = null
         panelProfiles.clear()
         panels = emptyList()
         currentPanelIndex = -1
@@ -460,8 +519,9 @@ class WebtoonViewer(
         pauseHoldersForPanelMode()
         openPanelBitmapCache()
         panelOverlay.showLoading()
+        appendLoadedNextPanelChapters(allowPrefetch = false)
         panelRangeStart = max(0, currentIndex - 1)
-        panelRangeEnd = min(pages.lastIndex, currentIndex + 2)
+        panelRangeEnd = min(panelPages.lastIndex, currentIndex + 2)
         panelDetectJob?.cancel()
         panelExtendJob?.cancel()
         panelExtendJob = null
@@ -472,7 +532,10 @@ class WebtoonViewer(
             withUIContext {
                 if (!panelModeActive) return@withUIContext
                 panelProfiles.putAll(loaded)
-                panels = WebtoonPanelDetector.detect(panelProfiles.values.toList())
+                panels = WebtoonPanelDetector.detect(
+                    panelProfiles.values.toList(),
+                    chapterBreakBeforePages = panelChapterBreaks,
+                )
                 if (panels.isEmpty()) {
                     stopPanelMode()
                     restorePanelExitAnchor(null)
@@ -533,12 +596,12 @@ class WebtoonViewer(
                 index < previousPanelIndex -> -1
                 else -> 0
             }
-            val (duration, easeOut) = panelSwitchAnimationSpec()
+            val (duration, style) = panelSwitchAnimationSpec()
             panelTransitionActive = panelOverlay.showPanel(
                 cached,
                 direction = direction,
                 durationMs = if (direction != 0) duration else 0,
-                easeOut = easeOut,
+                style = style,
             )
             notifyPanelPageLoaded(panel)
             trimPanelCachesForPanel(panel)
@@ -578,16 +641,16 @@ class WebtoonViewer(
         maybePrefetchPanelRange()
     }
 
-    /** 分镜切换动画与标准条漫翻页动画共用同一套开关注动和速度档位。 */
-    private fun panelSwitchAnimationSpec(): Pair<Int, Boolean> {
-        if (!config.scrollAnimationEnabled) return 0 to false
-        val useV2 = config.usePageTransitionsV2
-        val duration = if (useV2) {
+    /** 条漫分镜动画独立于标准条漫：平移/覆盖复用页漫 400ms 缓动，缓出沿用条漫缓出曲线。 */
+    private fun panelSwitchAnimationSpec(): Pair<Int, Int> {
+        val style = config.webtoonPanelAnimationStyle
+        if (style == 0 || EinkMotion.isAnimationOff) return 0 to style
+        val duration = if (style == ReaderPreferences.WEBTOON_PANEL_ANIMATION_EASE_OUT) {
             computeEaseOutDuration(panelOverlay.height.coerceAtLeast(1))
         } else {
-            config.tapScrollDurationMillis
+            PANEL_TURN_DURATION_MS
         }
-        return duration to useV2
+        return duration to style
     }
 
     private fun notifyPanelPageLoaded(panel: WebtoonPanel) {
@@ -1208,6 +1271,8 @@ class WebtoonViewer(
         panelModeActive = false
         panelExtending = false
         pendingPanelStep = 0
+        panelPreloadRequestedChapter = null
+        panelChapterBreaks.clear()
         frame.interactEnabled = true
         recycler.suppressLayout(false)
         panelDetectJob?.cancel()
@@ -1247,20 +1312,20 @@ class WebtoonViewer(
 
     private fun scrollCurrentPanel(down: Boolean): Boolean {
         val step = computeTapScrollDistance().coerceAtLeast(1)
-        val animated = config.scrollAnimationEnabled
-        val useV2 = config.usePageTransitionsV2
+        val style = config.webtoonPanelAnimationStyle
+        val animated = style != 0 && !EinkMotion.isAnimationOff
         val duration = if (!animated) {
             0
-        } else if (useV2) {
+        } else if (style == ReaderPreferences.WEBTOON_PANEL_ANIMATION_EASE_OUT) {
             computeEaseOutDuration(if (down) step else -step)
         } else {
-            config.tapScrollDurationMillis
+            PANEL_TURN_DURATION_MS
         }
         return panelOverlay.scrollPage(
             down = down,
             stepPx = step.toFloat(),
             durationMs = duration,
-            easeOut = animated && useV2,
+            style = style,
         )
     }
 
@@ -1296,6 +1361,7 @@ class WebtoonViewer(
      */
     private fun maybePrefetchPanelRange() {
         if (!panelModeActive || panelExtending || panels.isEmpty()) return
+        maybePreloadNextPanelChapter()
         val forwardNeeded = panelRangeEnd < panelPages.lastIndex &&
             currentPanelIndex >= panels.lastIndex - 1
         val backwardNeeded = panelRangeStart > 0 && currentPanelIndex <= 1
@@ -1337,7 +1403,10 @@ class WebtoonViewer(
                     panelProfiles.putAll(loaded)
                     panelRangeStart = newStart
                     panelRangeEnd = newEnd
-                    panels = WebtoonPanelDetector.detect(panelProfiles.values.toList())
+                    panels = WebtoonPanelDetector.detect(
+                        panelProfiles.values.toList(),
+                        chapterBreakBeforePages = panelChapterBreaks,
+                    )
                     val matched = findPanelIndexContaining(panels, oldFirst)
                     val base = if (matched >= 0) {
                         matched
@@ -1432,6 +1501,14 @@ class WebtoonViewer(
             val pages = chapters.currChapter.pages ?: return
             moveToPage(pages[min(chapters.currChapter.requestedPage, pages.lastIndex)])
             recycler.isVisible = true
+        }
+        if (panelModeActive) {
+            appendLoadedNextPanelChapters(allowPrefetch = true)
+            val page = currentPage as? ReaderPage
+            if (page != null && activity.viewModel.chapterOpening.value) {
+                activity.onPageLoaded(page)
+            }
+            return
         }
         if (readerPreferences.webtoonPanelReading.get() && !panelModeActive) {
             recycler.post {
@@ -1766,6 +1843,8 @@ private const val PANEL_ENHANCED_CACHE_LIMIT = 3
 private const val PANEL_RAW_CACHE_LIMIT = 1
 /** 分镜模式向后预取超分的页数。 */
 private const val PANEL_ENHANCE_PREFETCH_PAGES = 2
+/** 条漫分镜「平移 / 覆盖」切换动画时长，与页漫点击翻页一致。 */
+private const val PANEL_TURN_DURATION_MS = 400
 /** 跨页拼接缝处清理空白残边的通道阈值。 */
 private const val PANEL_SEAM_WHITE_CHANNEL = 200
 /** 跨页拼接缝处空白行的像素占比阈值（必须几乎整行无墨迹，避免误裁气泡/线稿稀疏像素行）。 */

@@ -79,6 +79,15 @@ class WebtoonPanelDetectorTest {
     }
 
     @Test
+    fun `chapter break prevents cross page merge`() {
+        val p0 = profile(0, listOf(0..99))
+        val p1 = profile(1, listOf(0..99))
+        val panels = WebtoonPanelDetector.detect(listOf(p0, p1), chapterBreakBeforePages = setOf(1))
+        assertEquals(2, panels.size)
+        assertEquals(1, panels[1].startPageIndex)
+    }
+
+    @Test
     fun `sparse ink at page edge is not trimmed as white margin`() {
         val height = 100
         val whiteRows = BooleanArray(height) { true }

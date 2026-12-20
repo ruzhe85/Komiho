@@ -6,14 +6,16 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.Rect
 import android.graphics.RectF
+import android.graphics.Shader
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
+import android.view.animation.AccelerateDecelerateInterpolator
 import android.view.animation.Interpolator
-import android.view.animation.LinearInterpolator
 import androidx.core.animation.doOnEnd
 import eu.kanade.tachiyomi.ui.reader.viewer.PaperPageTexture
 import tachiyomi.core.common.i18n.stringResource
@@ -34,12 +36,16 @@ data class WebtoonPanelRenderSlice(
  * 不做双击/捏合缩放。
  */
 private const val PANEL_SLICE_OVERLAP_PX = 2f
+private const val STYLE_SLIDE = 1
+private const val STYLE_COVER = 2
+private const val STYLE_EASE_OUT = 3
 
 /** 与标准条漫翻页动画 v2 一致的减速曲线。 */
 private val CUBIC_OUT = Interpolator { t ->
     val f = t - 1f
     f * f * f + 1f
 }
+private const val COVER_SHADOW_ALPHA = 90
 
 internal class WebtoonPanelOverlayView(context: Context) : View(context) {
 
@@ -77,9 +83,27 @@ internal class WebtoonPanelOverlayView(context: Context) : View(context) {
     private var previousSlices: List<WebtoonPanelRenderSlice> = emptyList()
     private var transitionAnimator: ValueAnimator? = null
     private var transitionDirection = 0
+    private var transitionStyle = STYLE_SLIDE
     private var transitionFraction = 1f
     private var transitionOldContentHeight = 0f
     private var transitionOldScrollY = 0f
+    private var coverShadowRadius = 16f * density
+    private val coverShadowLeft = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
+        shader = LinearGradient(
+            0f, 0f, coverShadowRadius, 0f,
+            intArrayOf(Color.TRANSPARENT, Color.argb(COVER_SHADOW_ALPHA, 0, 0, 0)),
+            floatArrayOf(0f, 1f),
+            Shader.TileMode.CLAMP,
+        )
+    }
+    private val coverShadowRight = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
+        shader = LinearGradient(
+            0f, 0f, coverShadowRadius, 0f,
+            intArrayOf(Color.argb(COVER_SHADOW_ALPHA, 0, 0, 0), Color.TRANSPARENT),
+            floatArrayOf(0f, 1f),
+            Shader.TileMode.CLAMP,
+        )
+    }
     private var exitPressed = false
     private var downX = 0f
     private var downY = 0f
@@ -120,7 +144,7 @@ internal class WebtoonPanelOverlayView(context: Context) : View(context) {
         newSlices: List<WebtoonPanelRenderSlice>,
         direction: Int = 0,
         durationMs: Int = 0,
-        easeOut: Boolean = false,
+        style: Int = STYLE_SLIDE,
     ): Boolean {
         cancelScrollAnimation()
         finishTransition()
@@ -143,10 +167,11 @@ internal class WebtoonPanelOverlayView(context: Context) : View(context) {
             transitionOldContentHeight = oldHeight
             transitionOldScrollY = oldScroll
             transitionDirection = direction
+            transitionStyle = style
             transitionFraction = 0f
             val animator = ValueAnimator.ofFloat(0f, 1f).apply {
                 this.duration = durationMs.toLong()
-                interpolator = if (easeOut) CUBIC_OUT else LinearInterpolator()
+                interpolator = if (style == STYLE_EASE_OUT) CUBIC_OUT else AccelerateDecelerateInterpolator()
                 addUpdateListener { anim ->
                     transitionFraction = anim.animatedValue as Float
                     invalidate()
@@ -214,7 +239,7 @@ internal class WebtoonPanelOverlayView(context: Context) : View(context) {
         down: Boolean,
         stepPx: Float = height * 0.85f,
         durationMs: Int = 0,
-        easeOut: Boolean = false,
+        style: Int = STYLE_SLIDE,
     ): Boolean {
         val max = maxScroll()
         if (max <= 0f) return false
@@ -235,7 +260,7 @@ internal class WebtoonPanelOverlayView(context: Context) : View(context) {
         val from = scrollY
         val animator = ValueAnimator.ofFloat(from, target).apply {
             duration = durationMs.toLong()
-            interpolator = if (easeOut) CUBIC_OUT else LinearInterpolator()
+            interpolator = if (style == STYLE_EASE_OUT) CUBIC_OUT else AccelerateDecelerateInterpolator()
             addUpdateListener { anim ->
                 scrollY = (anim.animatedValue as Float).coerceIn(0f, maxScroll())
                 invalidate()
@@ -266,40 +291,102 @@ internal class WebtoonPanelOverlayView(context: Context) : View(context) {
             val baseline = height / 2f - (hintPaint.descent() + hintPaint.ascent()) / 2f
             canvas.drawText(text, width / 2f, baseline, hintPaint)
         } else if (previousSlices.isNotEmpty() && transitionFraction < 1f) {
-            val shift = height * transitionFraction
-            drawPanelSlices(
-                canvas,
-                previousSlices,
-                transitionOldContentHeight,
-                transitionOldScrollY,
-                -transitionDirection * shift,
-            )
-            drawPanelSlices(
-                canvas,
-                slices,
-                contentHeightValue,
-                0f,
-                transitionDirection * (height - shift),
-            )
+            val fraction = transitionFraction
+            val oldBase = panelBaseStart(transitionOldContentHeight)
+            val newBase = panelBaseStart(contentHeightValue)
+            when (transitionStyle) {
+                STYLE_COVER -> {
+                    drawPanelSlices(
+                        canvas, previousSlices, transitionOldContentHeight,
+                        transitionOldScrollY, 0f, 0f,
+                    )
+                    val newOffsetX = if (transitionDirection > 0) {
+                        width * (1f - fraction)
+                    } else {
+                        -width * (1f - fraction)
+                    }
+                    if (transitionDirection > 0) {
+                        val edgeX = newOffsetX
+                        if (edgeX > 0f) {
+                            val save = canvas.save()
+                            canvas.translate(edgeX - coverShadowRadius, 0f)
+                            canvas.drawRect(0f, 0f, coverShadowRadius, height.toFloat(), coverShadowLeft)
+                            canvas.restoreToCount(save)
+                        }
+                    } else {
+                        val edgeX = width + newOffsetX
+                        if (edgeX < width) {
+                            val save = canvas.save()
+                            canvas.translate(edgeX, 0f)
+                            canvas.drawRect(0f, 0f, coverShadowRadius, height.toFloat(), coverShadowRight)
+                            canvas.restoreToCount(save)
+                        }
+                    }
+                    drawPanelSlices(
+                        canvas, slices, contentHeightValue,
+                        0f, newOffsetX, 0f,
+                    )
+                }
+                STYLE_EASE_OUT -> {
+                    val oldOffsetY: Float
+                    val newOffsetY: Float
+                    if (transitionDirection > 0) {
+                        oldOffsetY = -(oldBase + transitionOldContentHeight) * fraction
+                        newOffsetY = (height - newBase) * (1f - fraction)
+                    } else {
+                        oldOffsetY = (height - oldBase) * fraction
+                        newOffsetY = -(newBase + contentHeightValue) * (1f - fraction)
+                    }
+                    drawPanelSlices(
+                        canvas, previousSlices, transitionOldContentHeight,
+                        transitionOldScrollY, 0f, oldOffsetY,
+                    )
+                    drawPanelSlices(
+                        canvas, slices, contentHeightValue,
+                        0f, 0f, newOffsetY,
+                    )
+                }
+                else -> {
+                    // 平移：照搬页漫横向平移，两页同时左右滑动。
+                    val oldOffsetX: Float
+                    val newOffsetX: Float
+                    if (transitionDirection > 0) {
+                        oldOffsetX = -width * fraction
+                        newOffsetX = width * (1f - fraction)
+                    } else {
+                        oldOffsetX = width * fraction
+                        newOffsetX = -width * (1f - fraction)
+                    }
+                    drawPanelSlices(
+                        canvas, previousSlices, transitionOldContentHeight,
+                        transitionOldScrollY, oldOffsetX, 0f,
+                    )
+                    drawPanelSlices(
+                        canvas, slices, contentHeightValue,
+                        0f, newOffsetX, 0f,
+                    )
+                }
+            }
         } else {
-            drawPanelSlices(canvas, slices, contentHeightValue, scrollY, 0f)
+            drawPanelSlices(canvas, slices, contentHeightValue, scrollY, 0f, 0f)
         }
         drawExitButton(canvas)
         PaperPageTexture.drawOver(canvas, width, height)
     }
+
+    private fun panelBaseStart(totalHeight: Float): Float =
+        if (totalHeight < height) (height - totalHeight) / 2f else 0f
 
     private fun drawPanelSlices(
         canvas: Canvas,
         panelSlices: List<WebtoonPanelRenderSlice>,
         totalHeight: Float,
         panelScrollY: Float,
+        offsetX: Float,
         offsetY: Float,
     ) {
-        var y = (if (totalHeight < height) {
-            (height - totalHeight) / 2f
-        } else {
-            -panelScrollY
-        }) + offsetY
+        var y = panelBaseStart(totalHeight) + offsetY +
+            if (totalHeight < height) 0f else -panelScrollY
         for ((index, slice) in panelSlices.withIndex()) {
             val bitmap = slice.bitmap
             if (bitmap.isRecycled || bitmap.width <= 0 || bitmap.height <= 0) continue
@@ -315,7 +402,12 @@ internal class WebtoonPanelOverlayView(context: Context) : View(context) {
             // 相邻切片边界在硬件缩放取整后可能漏出不到 1px 的黑底，形成灰色细缝；
             // 非末尾切片向下多画一点，由下一块切片覆盖，彻底消除接缝。
             val overlap = if (index == panelSlices.lastIndex) 0f else PANEL_SLICE_OVERLAP_PX
-            destRect.set(0f, y, width.toFloat(), y + destHeight + overlap)
+            destRect.set(
+                offsetX,
+                y,
+                width.toFloat() + offsetX,
+                y + destHeight + overlap,
+            )
             canvas.drawBitmap(bitmap, srcRect, destRect, bitmapPaint)
             y += destHeight
         }

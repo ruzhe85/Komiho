@@ -683,6 +683,11 @@
     <string name="pref_panel_reading_summary">点击后逐格阅读页面上的分镜；检测不可靠时自动退回整页。</string>
     <string name="pref_webtoon_panel_reading">条漫分镜阅读（测试）</string>
     <string name="pref_webtoon_panel_reading_summary">按白色间隔切分条漫并逐格阅读，跨页分镜会自动合并。</string>
+    <string name="pref_webtoon_panel_animation">分镜动画</string>
+    <string name="pref_webtoon_panel_animation_off">关闭</string>
+    <string name="pref_webtoon_panel_animation_slide">平移</string>
+    <string name="pref_webtoon_panel_animation_cover">覆盖</string>
+    <string name="pref_webtoon_panel_animation_ease_out">缓出</string>
     <string name="pref_panel_ordering">分镜排列方式</string>
     <string name="pref_panel_preview">新页分镜预览</string>
     <string name="pref_panel_preview_summary">进入新页时先显示整页分镜框，点击后再逐格进入；关闭后直接进入第一个分镜。</string>

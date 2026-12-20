@@ -294,6 +294,17 @@ private fun ColumnScope.WebtoonViewerSettings(screenModel: ReaderSettingsScreenM
         pref = screenModel.preferences.webtoonPanelReading,
     )
 
+    val webtoonPanelAnimation by screenModel.preferences.webtoonPanelAnimation.collectAsState()
+    SettingsChipRow(MR.strings.pref_webtoon_panel_animation) {
+        ReaderPreferences.WebtoonPanelAnimationStyles.forEachIndexed { style, labelRes ->
+            FilterChip(
+                selected = webtoonPanelAnimation == style,
+                onClick = { screenModel.preferences.webtoonPanelAnimation.set(style) },
+                label = { Text(stringResource(labelRes)) },
+            )
+        }
+    }
+
     val navigationModeWebtoon by screenModel.preferences.navigationModeWebtoon.collectAsState()
     val webtoonNavInverted by screenModel.preferences.webtoonNavInverted.collectAsState()
     TapZonesItems(
