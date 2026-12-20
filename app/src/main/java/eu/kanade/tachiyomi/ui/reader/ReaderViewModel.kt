@@ -588,6 +588,12 @@ class ReaderViewModel @JvmOverloads constructor(
     private var protectedProgressChapterId: Long? = null
     private var protectedProgressPage = 0
     private var protectedProgressTargetSeen = false
+    private var protectedProgressJumpIssued = false
+
+    /** 手动切章已调用 moveToPage() 后标记，用于区分跳转前的初始布局与跳转后的目标页/用户翻页。 */
+    fun markManualChapterJumpIssued() {
+        protectedProgressJumpIssued = true
+    }
 
     /**
      * Loads the given [chapter] with this [loader] and updates the currently active chapters.
@@ -616,14 +622,9 @@ class ReaderViewModel @JvmOverloads constructor(
                 val pages = chapter.pages
                 val saved = chapter.chapter.last_page_read
                 protectedProgressChapterId = guardChapterId
-                protectedProgressPage = if (
-                    !chapter.chapter.read && pages != null && saved in 1..pages.lastIndex
-                ) {
-                    saved
-                } else {
-                    0
-                }
+                protectedProgressPage = if (pages != null && saved in 1..pages.lastIndex) saved else 0
                 protectedProgressTargetSeen = false
+                protectedProgressJumpIssued = false
             }
         }
         // Komiho: 换章后重置「会话起始页」——每一章都重新判断用户是否已开始阅读。
@@ -1372,16 +1373,33 @@ class ReaderViewModel @JvmOverloads constructor(
         var suppressProgressPersist = false
         val guardedChapterId = protectedProgressChapterId
         if (guardedChapterId != null && guardedChapterId == readerChapter.chapter.id) {
-            if (pageIndex == protectedProgressPage) {
-                protectedProgressTargetSeen = true
-                // 目标是第 0 页时跳过落库，避免把已读/有旧进度的目标话重置成 0；
-                // 目标是恢复页 >0 时允许写入（与原保存进度一致，也能正常触发读完标记）。
-                suppressProgressPersist = protectedProgressPage == 0
+            if (protectedProgressPage == 0) {
+                if (pageIndex == 0) {
+                    protectedProgressTargetSeen = true
+                    // 目标是第 0 页时跳过落库，避免把已读/有旧进度的目标话重置成 0。
+                    suppressProgressPersist = true
+                } else if (!protectedProgressTargetSeen && !protectedProgressJumpIssued) {
+                    // 跳转前的错误初始布局页，跳过并继续保护。
+                    suppressProgressPersist = true
+                } else {
+                    // 目标页之后翻到其他页（或跳转完成后的真实页选择）：解除保护并正常保存。
+                    protectedProgressChapterId = null
+                    protectedProgressTargetSeen = false
+                    protectedProgressJumpIssued = false
+                }
+            } else if (!protectedProgressJumpIssued) {
+                // 目标页 >0 时，跳转前任何初始页选择都不落库；若是正确目标页则记为已见，避免跳转后无回调时卡死。
+                if (pageIndex == protectedProgressPage) protectedProgressTargetSeen = true
+                suppressProgressPersist = true
             } else if (!protectedProgressTargetSeen) {
+                // 目标页可能是从上一页延伸过来的跨页分镜（实际 startPageIndex 略小），
+                // 这次仍视为恢复定位，不落库；下一次选择才是用户真正翻动。
+                protectedProgressTargetSeen = true
                 suppressProgressPersist = true
             } else {
                 protectedProgressChapterId = null
                 protectedProgressTargetSeen = false
+                protectedProgressJumpIssued = false
             }
         }
 

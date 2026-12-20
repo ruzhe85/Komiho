@@ -1699,6 +1699,7 @@ class ReaderActivity : BaseActivity() {
         viewModel.armManualChapterJumpGuard()
         lifecycleScope.launch {
             viewModel.loadNextChapter()
+            viewModel.markManualChapterJumpIssued()
             moveToPageIndex(manualChapterTargetPageIndex())
             viewModel.clearPendingManualChapterJumpGuard()
         }
@@ -1713,20 +1714,21 @@ class ReaderActivity : BaseActivity() {
         viewModel.armManualChapterJumpGuard()
         lifecycleScope.launch {
             viewModel.loadPreviousChapter()
+            viewModel.markManualChapterJumpIssued()
             moveToPageIndex(manualChapterTargetPageIndex())
             viewModel.clearPendingManualChapterJumpGuard()
         }
     }
 
     /**
-     * 手动上一话/下一话的落点：未读完且有保存进度则恢复上次阅读页，否则从第 1 页开始。
+     * 手动上一话/下一话的落点：有保存进度则恢复上次阅读页，否则从第 1 页开始。
      * 自动续章不经过这里，仍从下一话开头/过渡页进入。
      */
     private fun manualChapterTargetPageIndex(): Int {
         val chapter = viewModel.state.value.viewerChapters?.currChapter ?: return 0
         val pages = chapter.pages ?: return 0
         val saved = chapter.chapter.last_page_read
-        return if (!chapter.chapter.read && saved in 1..pages.lastIndex) saved else 0
+        return if (saved in 1..pages.lastIndex) saved else 0
     }
 
     /**

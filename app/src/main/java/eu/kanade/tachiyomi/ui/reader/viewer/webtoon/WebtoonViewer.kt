@@ -1424,51 +1424,73 @@ class WebtoonViewer(
         }
     }
 
+    private data class PanelExitAnchor(
+        val page: ReaderPage,
+        val topFraction: Float,
+        val fallbackOffset: Int,
+    )
+
+    /** 仅当 ViewHolder 当前绑定的确实是目标页时才采用其真实高度，避免 adapter 变化后取到旧页高度。 */
+    private fun exactBoundPageHeight(page: ReaderPage): Int? {
+        val position = adapter.items.indexOf(page)
+        if (position < 0) return null
+        val child = layoutManager.findViewByPosition(position) ?: return null
+        val holder = recycler.getChildViewHolder(child) as? WebtoonPageHolder ?: return null
+        if (holder.boundPage() !== page) return null
+        return child.height.takeIf { it > 0 }
+    }
+
     /** 退出分镜时回到当前分镜所在位置，而不是所在页的页首。 */
-    private fun panelExitAnchor(): Pair<ReaderPage, Int>? {
+    private fun panelExitAnchor(): PanelExitAnchor? {
         val panel = panels.getOrNull(currentPanelIndex) ?: return null
         val pageIndex = panel.startPageIndex
         val page = panelPages.getOrNull(pageIndex) ?: return null
-        val top = panel.slices.firstOrNull()?.top ?: 0f
+        val top = (panel.slices.firstOrNull()?.top ?: 0f).coerceIn(0f, 1f)
         val profile = panelProfiles[pageIndex]
-        val adapterPos = adapter.items.indexOf(page)
-        val boundHeight = if (adapterPos >= 0) {
-            layoutManager.findViewByPosition(adapterPos)?.height?.takeIf { it > 0 }?.toFloat()
-        } else {
-            null
-        }
-        val pageHeight = boundHeight ?: if (profile != null && profile.height > 0) {
+        val exactHeight = exactBoundPageHeight(page)
+        val pageHeight = exactHeight?.toFloat() ?: if (profile != null && profile.height > 0) {
             panelPageWidthPx().toFloat() * profile.height /
                 WebtoonPanelDetector.PREVIEW_WIDTH
         } else {
             0f
         }
         val offset = if (pageHeight > 0f) {
-            -(top.coerceIn(0f, 1f) * pageHeight).toInt()
+            -(top * pageHeight).toInt()
         } else {
             0
         }
-        return page to offset
+        return PanelExitAnchor(page, top, offset)
     }
 
-    private fun restorePanelExitAnchor(anchor: Pair<ReaderPage, Int>?) {
+    private fun restorePanelExitAnchor(anchor: PanelExitAnchor?) {
         if (anchor != null) {
-            val (page, offset) = anchor
+            val page = anchor.page
             val position = adapter.items.indexOf(page)
             if (position != -1) {
                 currentPage = page
                 activity.onPageSelected(page)
                 scrollAnimator?.cancel()
                 recycler.stopScroll()
-                layoutManager.scrollToPositionWithOffset(position, offset)
-                // 分镜模式期间 holder 被暂停/换图，布局完成后按最新页高再对齐一次当前分镜位置。
+                layoutManager.scrollToPositionWithOffset(position, anchor.fallbackOffset)
+                val applyAnchor = {
+                    val pos = adapter.items.indexOf(page)
+                    if (pos != -1 && !panelModeActive && currentPage === page) {
+                        val height = exactBoundPageHeight(page)
+                        val offset = if (height != null) {
+                            -(anchor.topFraction * height).toInt()
+                        } else {
+                            anchor.fallbackOffset
+                        }
+                        layoutManager.scrollToPositionWithOffset(pos, offset)
+                    }
+                }
+                // 分镜模式期间 holder 被暂停/换图，布局完成后按实际页高再对齐一次当前分镜位置。
                 recycler.post {
                     if (!panelModeActive && currentPage === page) {
                         refreshVisibleHoldersAfterPanelMode()
-                        val pos = adapter.items.indexOf(page)
-                        if (pos != -1) {
-                            layoutManager.scrollToPositionWithOffset(pos, offset)
-                        }
+                        applyAnchor()
+                        // holder 刷新可能异步换图改变高度，下一帧再校正一次。
+                        recycler.postOnAnimation { applyAnchor() }
                     }
                 }
             }
