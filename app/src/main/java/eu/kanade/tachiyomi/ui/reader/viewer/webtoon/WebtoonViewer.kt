@@ -371,7 +371,6 @@ class WebtoonViewer(
                 }
             }
         }
-        panelOverlay.onExit = { exitPanelModeFromOverlay() }
         panelOverlay.onTap = { x, y -> handlePanelOverlayTap(x, y) }
         panelOverlay.onTransitionFinished = {
             panelTransitionActive = false
@@ -1498,13 +1497,6 @@ class WebtoonViewer(
         panels = emptyList()
         panelProfiles.clear()
         currentPanelIndex = -1
-    }
-
-    private fun exitPanelModeFromOverlay() {
-        val anchor = panelExitAnchor()
-        stopPanelMode(handOffEnhanced = true)
-        restorePanelExitAnchor(anchor)
-        readerPreferences.webtoonPanelReading.set(false)
     }
 
     private fun handlePanelOverlayTap(x: Float, y: Float) {

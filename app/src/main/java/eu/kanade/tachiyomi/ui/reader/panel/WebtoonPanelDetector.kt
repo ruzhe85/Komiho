@@ -66,6 +66,11 @@ object WebtoonPanelDetector {
     /** 面板水平边框：连续深色像素达到页面宽度的该比例即视为一条边框线。 */
     private const val BORDER_MIN_RUN_RATIO = 0.28f
     private const val BORDER_DARK_LUMA = 115
+    /** 竖直边框线：足够长的连续深色竖线说明这一行处于带框文字/面板内部，不能再当空白行拆开。 */
+    private const val VERTICAL_BORDER_LUMA = 150
+    private const val VERTICAL_BORDER_MIN_PX = 24
+    /** 只认细竖线：整片黑色底/黑色面板也会形成长竖列，必须按横向宽度排除。 */
+    private const val VERTICAL_BORDER_MAX_WIDTH = 8
     /** 图片上下方的旁白/对白文字块与图片本体之间允许的最大空白（预览图像素）。 */
     private const val CAPTION_MAX_GAP_PX = 48
     /** 文字/气泡块本身的最大高度（预览图像素），避免把狭长的线稿分镜误判成文字。 */
@@ -111,6 +116,11 @@ object WebtoonPanelDetector {
         val horizontalBorderRows = BooleanArray(height)
         val maxDarkRunRows = IntArray(height)
         val rowLuma = FloatArray(height)
+        val columnRunStart = IntArray(width) { -1 }
+        val columnRunLength = IntArray(width)
+        val verticalFrameDiff = IntArray(height + 1)
+        val lumaRow = IntArray(width)
+        val verticalLineMask = BooleanArray(width)
         val borderMinRun = (width * BORDER_MIN_RUN_RATIO).toInt().coerceAtLeast(1)
         for (y in 0 until height) {
             bitmap.getPixels(row, 0, width, 0, y, width, 1)
@@ -137,12 +147,14 @@ object WebtoonPanelDetector {
             var edgeBlank = 0
             var darkRun = 0
             var maxDarkRun = 0
-            for (pixel in row) {
+            for (x in 0 until width) {
+                val pixel = row[x]
                 val a = (pixel ushr 24) and 0xFF
                 if (a < 128) {
                     blank++
                     edgeBlank++
                     darkRun = 0
+                    lumaRow[x] = 255
                     continue
                 }
                 val r = (pixel shr 16) and 0xFF
@@ -156,6 +168,7 @@ object WebtoonPanelDetector {
                 if (colorDiff <= ROW_BG_TOLERANCE) blank++
                 if (colorDiff <= EDGE_BG_TOLERANCE) edgeBlank++
                 val luma = (r * 299 + g * 587 + b * 114) / 1000
+                lumaRow[x] = luma
                 if (luma < BORDER_DARK_LUMA) {
                     darkRun++
                     if (darkRun > maxDarkRun) maxDarkRun = darkRun
@@ -163,9 +176,47 @@ object WebtoonPanelDetector {
                     darkRun = 0
                 }
             }
+            // 仅把横向很窄的深色列当作竖直边框线候选，整片黑底/黑色面板不会误判。
+            verticalLineMask.fill(false)
+            var column = 0
+            while (column < width) {
+                if (lumaRow[column] >= VERTICAL_BORDER_LUMA) {
+                    column++
+                    continue
+                }
+                val runStart = column
+                while (column < width && lumaRow[column] < VERTICAL_BORDER_LUMA) column++
+                if (column - runStart <= VERTICAL_BORDER_MAX_WIDTH) {
+                    for (i in runStart until column) verticalLineMask[i] = true
+                }
+            }
+            for (x in 0 until width) {
+                if (verticalLineMask[x]) {
+                    if (columnRunLength[x] == 0) columnRunStart[x] = y
+                    columnRunLength[x]++
+                } else if (columnRunLength[x] > 0) {
+                    if (columnRunLength[x] >= VERTICAL_BORDER_MIN_PX) {
+                        verticalFrameDiff[columnRunStart[x]]++
+                        verticalFrameDiff[y]--
+                    }
+                    columnRunLength[x] = 0
+                }
+            }
             uniformRows[y] = blank.toFloat() / width >= WHITE_ROW_RATIO
             edgeUniformRows[y] = edgeBlank.toFloat() / width >= EDGE_WHITE_ROW_RATIO
             maxDarkRunRows[y] = maxDarkRun
+        }
+        for (x in 0 until width) {
+            if (columnRunLength[x] >= VERTICAL_BORDER_MIN_PX) {
+                verticalFrameDiff[columnRunStart[x]]++
+                verticalFrameDiff[height]--
+            }
+        }
+        val verticalFrameRows = BooleanArray(height)
+        var frameDepth = 0
+        for (y in 0 until height) {
+            frameDepth += verticalFrameDiff[y]
+            verticalFrameRows[y] = frameDepth > 0
         }
         val blankRows = BooleanArray(height)
         val edgeBlankRows = BooleanArray(height)
@@ -214,6 +265,14 @@ object WebtoonPanelDetector {
                 }
             }
             scanY = if (end > scanY) end else scanY + 1
+        }
+        // 带竖直边框的框内行（文字框/对话框/面板内部）不能被当成空白间隔切开，
+        // 否则大字留白会把框内文字切碎并丢掉上下框线。
+        for (y in 0 until height) {
+            if (verticalFrameRows[y]) {
+                blankRows[y] = false
+                edgeBlankRows[y] = false
+            }
         }
         for (y in 0 until height) {
             if (maxDarkRunRows[y] < borderMinRun) continue

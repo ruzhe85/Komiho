@@ -22,8 +22,6 @@ import android.view.animation.AccelerateDecelerateInterpolator
 import android.view.animation.Interpolator
 import androidx.core.animation.doOnEnd
 import eu.kanade.tachiyomi.ui.reader.viewer.PaperPageTexture
-import tachiyomi.core.common.i18n.stringResource
-import tachiyomi.i18n.MR
 import kotlin.math.max
 
 /** 一条跨页拼接切片：bitmap 是整页解码图，src 是分镜在该页中的像素区域。 */
@@ -66,7 +64,6 @@ internal class WebtoonPanelOverlayView(context: Context) : View(context) {
     private val density = resources.displayMetrics.density
     private val scaledDensity = resources.displayMetrics.scaledDensity
     private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
-    private val exitContentDescription = context.stringResource(MR.strings.panel_card_exit)
 
     private val backgroundPaint = Paint().apply {
         color = Color.BLACK
@@ -77,18 +74,6 @@ internal class WebtoonPanelOverlayView(context: Context) : View(context) {
         color = Color.argb(210, 255, 255, 255)
         textAlign = Paint.Align.CENTER
         textSize = 13f * scaledDensity
-    }
-    private val exitOutlinePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.rgb(45, 45, 45)
-        style = Paint.Style.STROKE
-        strokeWidth = 4.4f * density
-        strokeCap = Paint.Cap.ROUND
-    }
-    private val exitIconPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.rgb(235, 235, 235)
-        style = Paint.Style.STROKE
-        strokeWidth = 1.8f * density
-        strokeCap = Paint.Cap.ROUND
     }
     private val transitionHeaderPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
         textAlign = Paint.Align.CENTER
@@ -134,7 +119,6 @@ internal class WebtoonPanelOverlayView(context: Context) : View(context) {
             Shader.TileMode.CLAMP,
         )
     }
-    private var exitPressed = false
     private var transitionContent: WebtoonPanelTransitionContent? = null
     private var downX = 0f
     private var downY = 0f
@@ -145,13 +129,11 @@ internal class WebtoonPanelOverlayView(context: Context) : View(context) {
 
     var backgroundColorProvider: (() -> Int)? = null
     var onTap: ((x: Float, y: Float) -> Unit)? = null
-    var onExit: (() -> Unit)? = null
     var onTransitionFinished: (() -> Unit)? = null
 
     init {
         visibility = GONE
         isClickable = true
-        contentDescription = exitContentDescription
         setWillNotDraw(false)
     }
 
@@ -165,7 +147,6 @@ internal class WebtoonPanelOverlayView(context: Context) : View(context) {
         loading = false
         scrollY = 0f
         contentHeightValue = 0f
-        exitPressed = false
         transitionContent = content
         visibility = VISIBLE
         invalidate()
@@ -178,7 +159,6 @@ internal class WebtoonPanelOverlayView(context: Context) : View(context) {
         loading = true
         scrollY = 0f
         contentHeightValue = 0f
-        exitPressed = false
         transitionContent = null
         visibility = VISIBLE
         invalidate()
@@ -208,7 +188,6 @@ internal class WebtoonPanelOverlayView(context: Context) : View(context) {
         loading = false
         scrollY = 0f
         contentHeightValue = computeContentHeight()
-        exitPressed = false
         transitionContent = null
         visibility = VISIBLE
         if (canAnimate) {
@@ -258,7 +237,6 @@ internal class WebtoonPanelOverlayView(context: Context) : View(context) {
         loading = false
         scrollY = 0f
         contentHeightValue = 0f
-        exitPressed = false
         transitionContent = null
         visibility = GONE
         invalidate()
@@ -422,7 +400,6 @@ internal class WebtoonPanelOverlayView(context: Context) : View(context) {
         } else {
             drawPanelSlices(canvas, slices, contentHeightValue, scrollY, 0f, 0f)
         }
-        drawExitButton(canvas)
         PaperPageTexture.drawOver(canvas, width, height)
     }
 
@@ -463,21 +440,6 @@ internal class WebtoonPanelOverlayView(context: Context) : View(context) {
             canvas.drawBitmap(bitmap, srcRect, destRect, bitmapPaint)
             y += destHeight
         }
-    }
-
-    private fun drawExitButton(canvas: Canvas) {
-        val rect = exitButtonRect()
-        val inset = 7f * density
-        val left = rect.left + inset
-        val top = rect.top + inset
-        val right = rect.right - inset
-        val bottom = rect.bottom - inset
-        exitOutlinePaint.alpha = if (exitPressed) 190 else 255
-        canvas.drawLine(left, top, right, bottom, exitOutlinePaint)
-        canvas.drawLine(right, top, left, bottom, exitOutlinePaint)
-        exitIconPaint.alpha = if (exitPressed) 150 else 255
-        canvas.drawLine(left, top, right, bottom, exitIconPaint)
-        canvas.drawLine(right, top, left, bottom, exitIconPaint)
     }
 
     private fun drawPanelTransition(canvas: Canvas, content: WebtoonPanelTransitionContent) {
@@ -581,13 +543,6 @@ internal class WebtoonPanelOverlayView(context: Context) : View(context) {
         }
     }
 
-    private fun exitButtonRect(): RectF {
-        val size = 24f * density
-        val right = width - 14f * density
-        val top = 20f * density
-        return RectF(right - size, top, right, top + size)
-    }
-
     private fun computeContentHeight(): Float {
         if (width <= 0) return 0f
         var total = 0f
@@ -615,18 +570,12 @@ internal class WebtoonPanelOverlayView(context: Context) : View(context) {
             MotionEvent.ACTION_DOWN -> {
                 cancelScrollAnimation()
                 finishTransition()
-                exitPressed = exitButtonRect().contains(x, y)
-                if (exitPressed) {
-                    invalidate()
-                } else {
-                    downX = x
-                    downY = y
-                    lastY = y
-                    moved = false
-                }
+                downX = x
+                downY = y
+                lastY = y
+                moved = false
             }
             MotionEvent.ACTION_MOVE -> {
-                if (exitPressed) return true
                 val dy = y - lastY
                 if (!moved && (kotlin.math.abs(x - downX) > touchSlop || kotlin.math.abs(y - downY) > touchSlop)) {
                     moved = true
@@ -639,18 +588,12 @@ internal class WebtoonPanelOverlayView(context: Context) : View(context) {
                 lastY = y
             }
             MotionEvent.ACTION_UP -> {
-                if (exitPressed) {
-                    exitPressed = false
-                    if (exitButtonRect().contains(x, y)) onExit?.invoke()
-                    invalidate()
-                } else if (!moved) {
+                if (!moved) {
                     onTap?.invoke(x, y)
                 }
             }
             MotionEvent.ACTION_CANCEL -> {
-                exitPressed = false
                 moved = false
-                invalidate()
             }
         }
         return true
