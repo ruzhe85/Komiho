@@ -79,6 +79,26 @@ class WebtoonPanelDetectorTest {
     }
 
     @Test
+    fun `short gap between two framed panels still splits`() {
+        val height = 100
+        val blank = BooleanArray(height) { true }
+        for (y in 0..39) blank[y] = false
+        for (y in 45..99) blank[y] = false
+        val borders = BooleanArray(height) { false }
+        borders[39] = true
+        borders[45] = true
+        val profile = WebtoonPanelDetector.profileFromWhiteRows(
+            0,
+            height,
+            blank,
+            24,
+            blank,
+            borders,
+        )
+        assertEquals(2, profile.segments.size)
+    }
+
+    @Test
     fun `chapter break prevents cross page merge`() {
         val p0 = profile(0, listOf(0..99))
         val p1 = profile(1, listOf(0..99))

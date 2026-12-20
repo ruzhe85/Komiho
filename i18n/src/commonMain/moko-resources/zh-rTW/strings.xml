@@ -119,6 +119,7 @@
     <string name="pref_status_item_page">頁碼</string>
     <string name="pref_status_item_battery">電量</string>
     <string name="pref_status_item_clock">時間</string>
+    <string name="pref_status_item_enhance">超分狀態</string>
     <string name="pref_status_position">位置</string>
     <string name="page_number_position_left">左下</string>
     <string name="page_number_position_center">置中</string>
@@ -447,7 +448,7 @@
     <string name="ai_npu_compile_failed">模型編譯失敗，將回落到 GPU 增強</string>
     <string name="ai_bypass_fit">高解析度圖強制增強</string>
     <string name="ai_area_downscale">降低摩爾紋</string>
-    <string name="pref_show_enhancement_status">顯示增強狀態</string>
+    <string name="pref_show_enhancement_status">顯示增強狀態詳細資訊</string>
     <string name="pref_show_enhancement_status_summary">在圖片左下方顯示實際運行的引擎與耗時（NPU / GPU / CPU OK）</string>
     <string name="ai_area_downscale_strength">濾波強度</string>
     <string name="ai_area_strength_light">中</string>

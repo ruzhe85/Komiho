@@ -896,6 +896,20 @@ abstract class PagerViewer(val activity: ReaderActivity) : Viewer {
     }
 
     /**
+     * Komiho: 自动翻页每拍推进一步。分镜阅读开启时优先按分镜向前推进一格，
+     * 当前页分镜走完后再交给正常的下一页逻辑，避免自动翻页在分镜模式里原地不动。
+     */
+    fun autoReadAdvance() {
+        val holder = (currentPage as? ReaderPage)?.let(::getPageHolder)
+        if (config.panelReading && supportsPanelReading && holder != null) {
+            if (holder.stepPanel(forward = true)) return
+            if (holder.isPanelDetectionPending()) return
+        }
+        if (isBusyWithFlip()) return
+        moveToNext()
+    }
+
+    /**
      * Moves to the previous page.
      */
     open fun moveToPrevious() {

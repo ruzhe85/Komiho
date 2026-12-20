@@ -51,15 +51,6 @@ internal class PanelCardOverlayView(context: Context) : View(context) {
         strokeWidth = 1.8f * density
         strokeCap = Paint.Cap.ROUND
     }
-    private val enhanceBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = 0x99000000.toInt()
-        style = Paint.Style.FILL
-    }
-    private val enhanceTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.WHITE
-        textSize = 11f * scaledDensity
-        typeface = android.graphics.Typeface.DEFAULT_BOLD
-    }
 
     private var bitmap: Bitmap? = null
     private var panel: Panel? = null
@@ -75,7 +66,6 @@ internal class PanelCardOverlayView(context: Context) : View(context) {
     private var lastX = 0f
     private var lastY = 0f
     private var exitPressed = false
-    private var enhanceStatusText: String? = null
 
     /** 跟随阅读器主题：纯色用主题底色；纸化铺白底，再由 PaperPageTexture 叠加纸纹。 */
     var backgroundColorProvider: (() -> Int)? = null
@@ -126,16 +116,9 @@ internal class PanelCardOverlayView(context: Context) : View(context) {
         pageIndex = 0
         pageCount = 0
         exitPressed = false
-        enhanceStatusText = null
         actualSize = false
         resetPan()
         visibility = GONE
-        invalidate()
-    }
-
-    fun setEnhanceStatus(text: String?) {
-        if (enhanceStatusText == text) return
-        enhanceStatusText = text
         invalidate()
     }
 
@@ -170,7 +153,6 @@ internal class PanelCardOverlayView(context: Context) : View(context) {
         if (pageCount > 0) {
             drawExitButton(canvas)
         }
-        drawEnhanceStatus(canvas)
     }
 
     private fun drawExitButton(canvas: Canvas) {
@@ -188,23 +170,6 @@ internal class PanelCardOverlayView(context: Context) : View(context) {
         exitIconPaint.alpha = iconAlpha
         canvas.drawLine(left, top, right, bottom, exitIconPaint)
         canvas.drawLine(right, top, left, bottom, exitIconPaint)
-    }
-
-    private fun drawEnhanceStatus(canvas: Canvas) {
-        val text = enhanceStatusText ?: return
-        if (text.isEmpty()) return
-        val padH = 6f * density
-        val padV = 2f * density
-        val margin = 8f * density
-        val metrics = enhanceTextPaint.fontMetrics
-        val textHeight = metrics.descent - metrics.ascent
-        val textWidth = enhanceTextPaint.measureText(text)
-        val left = margin
-        val bottom = height - margin
-        val top = bottom - textHeight - padV * 2f
-        val right = left + textWidth + padH * 2f
-        canvas.drawRoundRect(left, top, right, bottom, 4f * density, 4f * density, enhanceBgPaint)
-        canvas.drawText(text, left + padH, bottom - padV - metrics.descent, enhanceTextPaint)
     }
 
     private fun exitButtonRect(): RectF {

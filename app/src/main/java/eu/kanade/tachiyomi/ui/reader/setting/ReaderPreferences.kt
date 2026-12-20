@@ -665,6 +665,7 @@ class ReaderPreferences(
         PAGE_NUMBER(MR.strings.pref_status_item_page),
         BATTERY(MR.strings.pref_status_item_battery),
         CLOCK(MR.strings.pref_status_item_clock),
+        ENHANCE_STATUS(MR.strings.pref_status_item_enhance),
     }
 
     enum class TappingInvertMode(

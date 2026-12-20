@@ -49,6 +49,7 @@ fun ReaderPageIndicator(
     modifier: Modifier = Modifier,
     panelCurrent: Int = 0,
     panelTotal: Int = 0,
+    enhanceStatus: String? = null,
 ) {
     val pagesLoaded = currentPage > 0 && totalPages > 0
     val clock = if (StatusItem.CLOCK in items) rememberClockText() else null
@@ -68,6 +69,12 @@ fun ReaderPageIndicator(
             StatusItem.PAGE_NUMBER -> pageText
             StatusItem.BATTERY -> battery?.let { "$it%" }
             StatusItem.CLOCK -> clock
+            StatusItem.ENHANCE_STATUS -> enhanceStatus?.takeIf { it.isNotEmpty() }
+        }
+    }.toMutableList().apply {
+        // 分镜模式详细角标开启但状态栏未勾选「超分状态」时，兜底追加精简状态，避免状态丢失。
+        if (!enhanceStatus.isNullOrEmpty() && StatusItem.ENHANCE_STATUS !in items) {
+            add(enhanceStatus)
         }
     }.joinToString("  ")
 

@@ -156,6 +156,17 @@ class WebtoonPageHolder(
         }
         frame.onImageLoadError = { error -> setError(error) }
         frame.onScaleChanged = { viewer.activity.hideMenu() }
+        frame.onEnhanceStatusChanged = { status ->
+            if (!viewer.isPanelModeActive && viewer.currentPage === page) {
+                viewer.activity.viewModel.setEnhanceStatus(status)
+            }
+        }
+    }
+
+    fun notifyEnhanceStatus() {
+        if (!viewer.isPanelModeActive && viewer.currentPage === page) {
+            frame.notifyEnhanceStatus()
+        }
     }
 
     /**
@@ -319,6 +330,7 @@ class WebtoonPageHolder(
                 frame.pageIndex = currentPage.index
                 frame.pageBackground = null
                 frame.setImage(BitmapDrawable(frame.resources, bitmap), imageConfig())
+                frame.setKnownEnhanceStatus(viewer.panelEnhanceStatusForPage(currentPage.index))
                 if (bitmap.width > 0) {
                     val viewWidth = frame.width.takeIf { it > 0 }
                         ?: frame.context.resources.displayMetrics.widthPixels

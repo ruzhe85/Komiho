@@ -470,10 +470,21 @@ class ReaderActivity : BaseActivity() {
     private fun ReaderActivityBinding.setComposeOverlay(): Unit = composeOverlay.setComposeContent {
         val state by viewModel.state.collectAsState()
         val showStatusBar by readerPreferences.showReaderStatusBar.collectAsState()
+        val showDetailedEnhance by readerPreferences.showEnhancementStatus.collectAsState()
         // Komiho (issue #20): 显示项及其顺序由设置页的 chip 选择顺序决定。
         val statusItemsRaw by readerPreferences.statusItems.collectAsState()
         val statusItems = remember(statusItemsRaw) { ReaderPreferences.parseStatusItems(statusItemsRaw) }
         val pageNumberPosition by readerPreferences.pageNumberPosition.collectAsState()
+        val enhanceStatus = state.enhanceStatus?.takeIf { it.isNotEmpty() }?.let { raw ->
+            val statusItemSelected = ReaderPreferences.StatusItem.ENHANCE_STATUS in statusItems
+            val inPanel = state.inPanelReadingMode
+            when {
+                // 状态栏选中了超分状态：普通模式若详细角标开启则详细优先，不重复；分镜模式显示精简状态。
+                statusItemSelected -> if (!inPanel && showDetailedEnhance) null else raw
+                // 状态栏没选超分状态：普通模式不显示；分镜模式在详细角标开启时兜底显示精简状态。
+                else -> if (inPanel && showDetailedEnhance) raw else null
+            }
+        }
         val settingsScreenModel = remember {
             ReaderSettingsScreenModel(
                 readerState = viewModel.state,
@@ -483,7 +494,7 @@ class ReaderActivity : BaseActivity() {
         }
 
         Box(modifier = Modifier.fillMaxSize()) {
-            if (!state.menuVisible && showStatusBar && statusItems.isNotEmpty()) {
+            if (!state.menuVisible && showStatusBar && (statusItems.isNotEmpty() || enhanceStatus != null)) {
                 // Komiho: 状态行位置可配（默认居中）。用 AbsoluteAlignment 表达「物理左右」，
                 // 不随排版方向（RTL 日漫）翻转 —— 设置项写的是「左下 / 右下」。
                 val indicatorAlignment: Alignment = when (pageNumberPosition) {
@@ -503,6 +514,7 @@ class ReaderActivity : BaseActivity() {
                     totalPages = displayTotalPages,
                     panelCurrent = state.panelProgress?.current ?: 0,
                     panelTotal = state.panelProgress?.total ?: 0,
+                    enhanceStatus = enhanceStatus,
                     modifier = Modifier
                         .align(indicatorAlignment)
                         // Komiho: 靠边时的退让量。圆角屏（R 角）上贴边会被弧线切掉一角，
@@ -1226,14 +1238,8 @@ class ReaderActivity : BaseActivity() {
                             if (!viewModel.state.value.menuVisible) {
                                 viewModel.state.value.viewer.let { v ->
                                     when (v) {
-                                        is PagerViewer -> v.moveToNext()
-                                        is WebtoonViewer -> {
-                                            if (readerPreferences.smoothAutoScroll.get()) {
-                                                v.linearScroll(interval)
-                                            } else {
-                                                v.scrollDown()
-                                            }
-                                        }
+                                        is PagerViewer -> v.autoReadAdvance()
+                                        is WebtoonViewer -> v.autoReadAdvance(interval)
                                     }
                                 }
                                 delay(interval)

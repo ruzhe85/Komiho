@@ -189,6 +189,14 @@ class PagerPageHolder(
             if (total > 0 || viewer.isCurrentItem(item)) {
                 viewer.activity.viewModel.setPanelProgress(current, total)
             }
+            if (viewer.isCurrentItem(item)) {
+                viewer.activity.viewModel.setPanelModeActive(current in 1..total)
+            }
+        }
+        onEnhanceStatusChanged = { status ->
+            if (viewer.isCurrentItem(item)) {
+                viewer.activity.viewModel.setEnhanceStatus(status)
+            }
         }
         // Komiho 诊断：记录 holder 实例身份 —— 用于判断「同一页被增强两次」是
         // 两个 holder 实例各算一次，还是同一个 holder 被调了两次 setImage。
@@ -304,6 +312,7 @@ class PagerPageHolder(
             }
             ensurePanelDetection()
         }
+        notifyEnhanceStatus()
         maybeReEnhance("settle")
     }
 

@@ -49,7 +49,7 @@ import eu.kanade.tachiyomi.ui.reader.panel.WebtoonPanelSlice
 import eu.kanade.tachiyomi.ui.reader.setting.ReaderPreferences
 import eu.kanade.tachiyomi.ui.reader.viewer.Viewer
 import eu.kanade.tachiyomi.ui.reader.viewer.ViewerNavigation.NavigationRegion
-import eu.kanade.tachiyomi.ui.reader.viewer.enhancementEngineLabel
+import eu.kanade.tachiyomi.ui.reader.viewer.calculateChapterGap
 import eu.kanade.tachiyomi.ui.reader.viewer.isStandardImageStream
 import eu.kanade.tachiyomi.util.EnhanceTimings
 import eu.kanade.tachiyomi.util.system.EinkMotion
@@ -73,6 +73,7 @@ import okio.Buffer
 import tachiyomi.core.common.util.lang.withIOContext
 import tachiyomi.core.common.util.lang.withUIContext
 import tachiyomi.core.common.util.system.logcat
+import tachiyomi.i18n.MR
 import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.get
 import uy.kohesive.injekt.injectLazy
@@ -126,6 +127,7 @@ class WebtoonViewer(
     private val panelPages = ArrayList<ReaderPage>()
     private val panelChapterBreaks = HashSet<Int>()
     private var panelPreloadRequestedChapter: ReaderChapter? = null
+    private var panelTransitionPage: PanelTransitionPageState? = null
     private val panelProfiles = HashMap<Int, WebtoonPanelDetector.PageProfile>()
     private var panelRangeStart = 0
     private var panelRangeEnd = -1
@@ -512,13 +514,16 @@ class WebtoonViewer(
         panelPages.addAll(pages)
         panelChapterBreaks.clear()
         panelPreloadRequestedChapter = null
+        panelTransitionPage = null
         panelEnhanceStatusByPage.clear()
+        activity.viewModel.setEnhanceStatus(null)
         panelProfiles.clear()
         panels = emptyList()
         currentPanelIndex = -1
         panelExtending = false
         pendingPanelStep = 0
         panelModeActive = true
+        activity.viewModel.setPanelModeActive(true)
         frame.interactEnabled = false
         recycler.suppressLayout(true)
         pauseHoldersForPanelMode()
@@ -581,9 +586,39 @@ class WebtoonViewer(
         return result
     }
 
-    private fun showWebtoonPanel(index: Int) {
+    private data class PanelTransitionPageState(
+        val beforeIndex: Int,
+        val afterIndex: Int,
+        val transition: ChapterTransition,
+    )
+
+    private fun showWebtoonPanel(index: Int, allowChapterTransition: Boolean = true) {
         if (!panelModeActive || index !in panels.indices) return
+        if (panelTransitionPage != null && allowChapterTransition) return
         val previousPanelIndex = currentPanelIndex
+        if (allowChapterTransition && previousPanelIndex in panels.indices && index != previousPanelIndex) {
+            val oldChapter = panelPages.getOrNull(panels[previousPanelIndex].startPageIndex)?.chapter
+            val newChapter = panelPages.getOrNull(panels[index].startPageIndex)?.chapter
+            if (oldChapter != null && newChapter != null && oldChapter !== newChapter) {
+                val forward = index > previousPanelIndex
+                if (shouldShowPanelChapterTransition(oldChapter, newChapter, forward)) {
+                    val transition = if (forward) {
+                        ChapterTransition.Next(oldChapter, newChapter)
+                    } else {
+                        ChapterTransition.Prev(oldChapter, newChapter)
+                    }
+                    panelTransitionPage = PanelTransitionPageState(
+                        beforeIndex = if (forward) previousPanelIndex else index,
+                        afterIndex = if (forward) index else previousPanelIndex,
+                        transition = transition,
+                    )
+                    panelOverlay.showTransition(buildPanelTransitionContent(transition))
+                    activity.viewModel.setEnhanceStatus(null)
+                    return
+                }
+            }
+        }
+        panelTransitionPage = null
         currentPanelIndex = index
         val panel = panels[index]
         val startPageIndex = panel.startPageIndex
@@ -659,6 +694,45 @@ class WebtoonViewer(
             PANEL_TURN_DURATION_MS
         }
         return duration to style
+    }
+
+    private fun shouldShowPanelChapterTransition(
+        oldChapter: ReaderChapter,
+        newChapter: ReaderChapter,
+        forward: Boolean,
+    ): Boolean {
+        if (config.alwaysShowChapterTransition) return true
+        val gap = if (forward) {
+            calculateChapterGap(newChapter, oldChapter)
+        } else {
+            calculateChapterGap(oldChapter, newChapter)
+        }
+        return gap > 0
+    }
+
+    private fun buildPanelTransitionContent(transition: ChapterTransition): WebtoonPanelTransitionContent {
+        val from = transition.from
+        val to = transition.to
+        val noNext = activity.getString(MR.strings.transition_no_next)
+        val noPrevious = activity.getString(MR.strings.transition_no_previous)
+        return when (transition) {
+            is ChapterTransition.Next -> WebtoonPanelTransitionContent(
+                topHeader = activity.getString(MR.strings.transition_finished),
+                topTitle = from.chapter.name,
+                topScanlator = from.chapter.scanlator,
+                bottomHeader = activity.getString(MR.strings.transition_next),
+                bottomTitle = to?.chapter?.name ?: noNext,
+                bottomScanlator = to?.chapter?.scanlator,
+            )
+            is ChapterTransition.Prev -> WebtoonPanelTransitionContent(
+                topHeader = activity.getString(MR.strings.transition_previous),
+                topTitle = to?.chapter?.name ?: noPrevious,
+                topScanlator = to?.chapter?.scanlator,
+                bottomHeader = activity.getString(MR.strings.transition_current),
+                bottomTitle = from.chapter.name,
+                bottomScanlator = from.chapter.scanlator,
+            )
+        }
     }
 
     private fun notifyPanelPageLoaded(panel: WebtoonPanel) {
@@ -800,22 +874,28 @@ class WebtoonViewer(
         val width = right - left
         if (width <= 0 || y < 0 || y >= bitmap.height) return false
         bitmap.getPixels(pixels, 0, width, left, y, width, 1)
-        var white = 0
+        var blank = 0
         for (i in 0 until width) {
             val pixel = pixels[i]
             val a = (pixel ushr 24) and 0xFF
             if (a < 128) {
-                white++
+                blank++
                 continue
             }
             val r = (pixel shr 16) and 0xFF
             val g = (pixel shr 8) and 0xFF
             val b = pixel and 0xFF
-            if (r >= PANEL_SEAM_WHITE_CHANNEL && g >= PANEL_SEAM_WHITE_CHANNEL && b >= PANEL_SEAM_WHITE_CHANNEL) {
-                white++
+            val isWhite = r >= PANEL_SEAM_WHITE_CHANNEL &&
+                g >= PANEL_SEAM_WHITE_CHANNEL &&
+                b >= PANEL_SEAM_WHITE_CHANNEL
+            val isBlack = r <= PANEL_SEAM_BLACK_CHANNEL &&
+                g <= PANEL_SEAM_BLACK_CHANNEL &&
+                b <= PANEL_SEAM_BLACK_CHANNEL
+            if (isWhite || isBlack) {
+                blank++
             }
         }
-        return white.toFloat() / width >= PANEL_SEAM_WHITE_RATIO
+        return blank.toFloat() / width >= PANEL_SEAM_WHITE_RATIO
     }
 
     private fun buildPanelRenderFromCache(panel: WebtoonPanel): List<WebtoonPanelRenderSlice>? {
@@ -896,12 +976,15 @@ class WebtoonViewer(
     }
 
     private fun panelEnhanceStatusEnabled(): Boolean =
-        readerPreferences.enhancementMode.get() != 0 && readerPreferences.showEnhancementStatus.get()
+        readerPreferences.enhancementMode.get() != 0
 
-    private fun panelEnhanceStatusText(pageIndex: Int, decoded: PanelEnhancedDecode): String {
+    private fun panelEnhanceStatusText(decoded: PanelEnhancedDecode): String {
         val success = decoded.enhanced && !decoded.skipped && !decoded.aborted
-        return if (success) enhancementEngineLabel(pageIndex) else "SKIP"
+        return if (success) "OK" else "SKIP"
     }
+
+    internal fun panelEnhanceStatusForPage(pageIndex: Int): String =
+        panelEnhanceStatusByPage[pageIndex] ?: "OK"
 
     private fun updatePanelEnhanceStatus(panel: WebtoonPanel) {
         val status = if (panelEnhanceStatusEnabled()) {
@@ -915,14 +998,12 @@ class WebtoonViewer(
                 // 超分尚未完成的原图占位阶段
                 "SKIP"
             } else {
-                pages.firstNotNullOfOrNull { panelEnhanceStatusByPage[it] }
-                    ?: pages.firstOrNull()?.let { enhancementEngineLabel(it) }
-                    ?: "SKIP"
+                pages.firstNotNullOfOrNull { panelEnhanceStatusByPage[it] } ?: "OK"
             }
         } else {
             null
         }
-        panelOverlay.setEnhanceStatus(status)
+        activity.viewModel.setEnhanceStatus(status)
     }
 
     private fun panelPageWidthPx(): Int {
@@ -1059,7 +1140,7 @@ class WebtoonViewer(
                 stored = storePanelBitmap(panelEnhancedCache, pageIndex, bitmap)
                 if (stored != null) {
                     if (panelEnhanceStatusEnabled()) {
-                        panelEnhanceStatusByPage[pageIndex] = panelEnhanceStatusText(pageIndex, decoded)
+                        panelEnhanceStatusByPage[pageIndex] = panelEnhanceStatusText(decoded)
                     }
                     val keep = synchronized(panelBitmapLock) { panelWantedPages.toSet() }
                     trimPanelBitmapCache(panelEnhancedCache, PANEL_ENHANCED_CACHE_LIMIT, keep)
@@ -1075,6 +1156,7 @@ class WebtoonViewer(
 
     private fun refreshCurrentPanelAfterEnhance(pageIndex: Int) {
         if (!panelModeActive) return
+        if (panelTransitionPage != null) return
         val panel = panels.getOrNull(currentPanelIndex) ?: return
         if (panel.slices.none { it.pageIndex == pageIndex }) return
         val render = buildPanelRenderFromCache(panel) ?: return
@@ -1328,7 +1410,9 @@ class WebtoonViewer(
         pendingPanelStep = 0
         panelPreloadRequestedChapter = null
         panelChapterBreaks.clear()
+        panelTransitionPage = null
         panelEnhanceStatusByPage.clear()
+        activity.viewModel.setPanelModeActive(false)
         frame.interactEnabled = true
         recycler.suppressLayout(false)
         panelDetectJob?.cancel()
@@ -1387,6 +1471,11 @@ class WebtoonViewer(
 
     private fun nextWebtoonPanel() {
         if (!panelModeActive) return
+        panelTransitionPage?.let { state ->
+            panelTransitionPage = null
+            showWebtoonPanel(state.afterIndex, allowChapterTransition = false)
+            return
+        }
         if (panelExtending) {
             pendingPanelStep = 1
             return
@@ -1400,6 +1489,11 @@ class WebtoonViewer(
 
     private fun prevWebtoonPanel() {
         if (!panelModeActive) return
+        panelTransitionPage?.let { state ->
+            panelTransitionPage = null
+            showWebtoonPanel(state.beforeIndex, allowChapterTransition = false)
+            return
+        }
         if (panelExtending) {
             pendingPanelStep = -1
             return
@@ -1518,6 +1612,32 @@ class WebtoonViewer(
         val pages = page.chapter.pages ?: return
         logcat { "onPageSelected: ${page.number}/${pages.size}" }
         activity.onPageSelected(page)
+        // 普通条漫模式下把当前页的精简超分状态同步到状态栏。
+        val position = adapter.items.indexOf(page)
+        val holder = if (position >= 0) {
+            recycler.findViewHolderForAdapterPosition(position) as? WebtoonPageHolder
+        } else {
+            null
+        }
+        if (holder != null) {
+            holder.notifyEnhanceStatus()
+        } else {
+            recycler.post {
+                if (!panelModeActive && currentPage === page) {
+                    val currentPosition = adapter.items.indexOf(page)
+                    val currentHolder = if (currentPosition >= 0) {
+                        recycler.findViewHolderForAdapterPosition(currentPosition) as? WebtoonPageHolder
+                    } else {
+                        null
+                    }
+                    if (currentHolder != null) {
+                        currentHolder.notifyEnhanceStatus()
+                    } else {
+                        activity.viewModel.setEnhanceStatus(null)
+                    }
+                }
+            }
+        }
 
         // Preload next chapter once we're within the last 5 pages of the current chapter
         val inPreloadRange = pages.size - page.number < 5
@@ -1599,7 +1719,10 @@ class WebtoonViewer(
             currentPage = item
             when (item) {
                 is ReaderPage -> onPageSelected(item, allowPreload)
-                is ChapterTransition -> onTransitionSelected(item)
+                is ChapterTransition -> {
+                    activity.viewModel.setEnhanceStatus(null)
+                    onTransitionSelected(item)
+                }
             }
         }
     }
@@ -1699,6 +1822,29 @@ class WebtoonViewer(
             animateScrollBy(-scrollDistance, duration, easeOut = useV2)
         } else {
             recycler.scrollBy(0, -scrollDistance)
+        }
+    }
+
+    /**
+     * Komiho: 自动翻页每拍推进一步。
+     * 条漫分镜模式下忽略「平滑自动翻页」选项，始终按分镜阅读节奏推进：
+     * 长分镜先向下滚动一屏，短分镜/到底后切换下一格，过渡页则直接进入下一话。
+     */
+    fun autoReadAdvance(interval: Duration) {
+        if (panelModeActive) {
+            if (panelTransitionPage != null) {
+                nextWebtoonPanel()
+                return
+            }
+            if (!scrollCurrentPanel(down = true)) {
+                nextWebtoonPanel()
+            }
+            return
+        }
+        if (readerPreferences.smoothAutoScroll.get()) {
+            linearScroll(interval)
+        } else {
+            scrollDown()
         }
     }
 
@@ -1901,8 +2047,9 @@ private const val PANEL_RAW_CACHE_LIMIT = 1
 private const val PANEL_ENHANCE_PREFETCH_PAGES = 2
 /** 条漫分镜「平移 / 覆盖」切换动画时长，与页漫点击翻页一致。 */
 private const val PANEL_TURN_DURATION_MS = 400
-/** 跨页拼接缝处清理空白残边的通道阈值。 */
+/** 跨页拼接缝处清理空白残边的通道阈值（浅色/深色背景都支持）。 */
 private const val PANEL_SEAM_WHITE_CHANNEL = 200
+private const val PANEL_SEAM_BLACK_CHANNEL = 55
 /** 跨页拼接缝处空白行的像素占比阈值（必须几乎整行无墨迹，避免误裁气泡/线稿稀疏像素行）。 */
 private const val PANEL_SEAM_WHITE_RATIO = 0.999f
 /** 跨页拼接缝每条边最多向内裁掉的预览图行数，防止误裁主体内容。 */

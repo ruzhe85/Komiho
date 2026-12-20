@@ -23,13 +23,14 @@ data class WebtoonPanel(
 }
 
 /**
- * 条漫白色间隔检测器。
+ * 条漫间隔检测器。
  *
- * 条漫的分镜之间通常有一整段贯穿整行的白色间隔。这里只做纯行级判断：
- * - 一行中几乎全部像素接近白色 = 白色行；
- * - 连续足够长的白色行 = 分镜间隔；
- * - 每页先提取内容段落以及页首/页尾白边，再跨页合并：
- *   上一页页尾白边 + 下一页页首白边 不足阈值 → 同一个分镜跨页；
+ * 条漫的分镜之间通常有一整段贯穿整行的空白间隔（白色或黑色背景都常见）。
+ * 这里做纯行级判断：
+ * - 一行中几乎全部像素接近白色，或几乎全部接近黑色 = 空白行；
+ * - 连续足够长的空白行 = 分镜间隔；
+ * - 每页先提取内容段落以及页首/页尾空白边，再跨页合并：
+ *   上一页页尾空白 + 下一页页首空白 不足阈值 → 同一个分镜跨页；
  *   达到阈值 → 真正的分镜间隔。
  */
 object WebtoonPanelDetector {
@@ -48,15 +49,43 @@ object WebtoonPanelDetector {
     /** 页缝处允许的白色余量是内部间隔的 2 倍：切图自带的页边白不应把连续分镜切开。 */
     private const val CROSS_PAGE_GAP_FACTOR = 2
     private const val WHITE_CHANNEL = 240
+    private const val BLACK_CHANNEL = 32
     private const val WHITE_ROW_RATIO = 0.985f
-    /** 页边裁白用的更严格空白行阈值：几乎整行都必须是浅色（允许少量压缩噪点），
-     *  避免把夹带气泡/线稿稀疏像素的白行误当页面留白裁掉。 */
+    /** 页边裁边用的更严格空白行阈值：几乎整行都必须是浅色或深色（允许少量压缩噪点），
+     *  避免把夹带气泡/线稿稀疏像素的空白行误当页面留白裁掉。 */
     private const val EDGE_WHITE_CHANNEL = 220
+    private const val EDGE_BLACK_CHANNEL = 44
     private const val EDGE_WHITE_ROW_RATIO = 0.995f
+    /** 整行颜色均匀度判定：与行均值的最大通道差在此范围内即视为该行背景色。 */
+    private const val ROW_BG_TOLERANCE = 30
+    private const val EDGE_BG_TOLERANCE = 40
+    /** 中性色背景（白/灰/黑）的色度容差。 */
+    private const val NEUTRAL_ROW_CHROMA_TOLERANCE = 28
+    /** 非中性纯色背景在整段空白里允许的颜色波动；超过则视为渐变画面而不是纯色底。 */
+    private const val COLOR_STABLE_TOLERANCE = 18
+    /** 面板水平边框：连续深色像素达到页面宽度的该比例即视为一条边框线。 */
+    private const val BORDER_MIN_RUN_RATIO = 0.28f
+    private const val BORDER_DARK_LUMA = 115
+    /** 图片上下方的旁白/对白文字块与图片本体之间允许的最大空白（预览图像素）。 */
+    private const val CAPTION_MAX_GAP_PX = 48
+    /** 文字/气泡块本身的最大高度（预览图像素），避免把狭长的线稿分镜误判成文字。 */
+    private const val CAPTION_MAX_HEIGHT_PX = 180
+    private const val CAPTION_MAX_SATURATION_RATIO = 0.025f
+    private const val CAPTION_MIN_BW_RATIO = 0.78f
+    private const val CAPTION_MAX_GRAY_INK_RATIO = 0.22f
+    /** 气泡封闭轮廓检测：轮廓深色阈值与内部区域约束。 */
+    private const val BUBBLE_OUTLINE_LUMA = 125
+    private const val BUBBLE_MIN_AREA_PX = 120
+    private const val BUBBLE_MIN_AREA_RATIO = 0.02f
+    private const val BUBBLE_MIN_WIDTH_PX = 24
+    private const val BUBBLE_MIN_HEIGHT_PX = 14
+    private const val BUBBLE_MAX_FILL_STDDEV = 42f
 
     data class Segment(
         val top: Float,
         val bottom: Float,
+        /** 只包含文字/气泡等非画面内容、可并入相邻图片分镜的块。 */
+        val textLike: Boolean = false,
     )
 
     data class PageProfile(
@@ -74,29 +103,369 @@ object WebtoonPanelDetector {
             return PageProfile(pageIndex, 0, 0, 0, emptyList())
         }
         val row = IntArray(width)
-        val whiteRows = BooleanArray(height)
-        val edgeWhiteRows = BooleanArray(height)
+        val uniformRows = BooleanArray(height)
+        val edgeUniformRows = BooleanArray(height)
+        val meanRowsR = IntArray(height)
+        val meanRowsG = IntArray(height)
+        val meanRowsB = IntArray(height)
+        val horizontalBorderRows = BooleanArray(height)
+        val maxDarkRunRows = IntArray(height)
+        val rowLuma = FloatArray(height)
+        val borderMinRun = (width * BORDER_MIN_RUN_RATIO).toInt().coerceAtLeast(1)
         for (y in 0 until height) {
             bitmap.getPixels(row, 0, width, 0, y, width, 1)
-            var white = 0
-            var edgeWhite = 0
+            var sumR = 0L
+            var sumG = 0L
+            var sumB = 0L
+            var opaque = 0
             for (pixel in row) {
                 val a = (pixel ushr 24) and 0xFF
+                if (a < 128) continue
+                sumR += (pixel shr 16) and 0xFF
+                sumG += (pixel shr 8) and 0xFF
+                sumB += pixel and 0xFF
+                opaque++
+            }
+            val meanR = if (opaque > 0) (sumR / opaque).toInt() else 0
+            val meanG = if (opaque > 0) (sumG / opaque).toInt() else 0
+            val meanB = if (opaque > 0) (sumB / opaque).toInt() else 0
+            meanRowsR[y] = meanR
+            meanRowsG[y] = meanG
+            meanRowsB[y] = meanB
+            rowLuma[y] = (meanR * 299 + meanG * 587 + meanB * 114) / 1000f
+            var blank = 0
+            var edgeBlank = 0
+            var darkRun = 0
+            var maxDarkRun = 0
+            for (pixel in row) {
+                val a = (pixel ushr 24) and 0xFF
+                if (a < 128) {
+                    blank++
+                    edgeBlank++
+                    darkRun = 0
+                    continue
+                }
                 val r = (pixel shr 16) and 0xFF
                 val g = (pixel shr 8) and 0xFF
                 val b = pixel and 0xFF
-                val translucent = a < 128
-                if (translucent || (r >= WHITE_CHANNEL && g >= WHITE_CHANNEL && b >= WHITE_CHANNEL)) {
-                    white++
-                }
-                if (translucent || (r >= EDGE_WHITE_CHANNEL && g >= EDGE_WHITE_CHANNEL && b >= EDGE_WHITE_CHANNEL)) {
-                    edgeWhite++
+                val colorDiff = maxOf(
+                    kotlin.math.abs(r - meanR),
+                    kotlin.math.abs(g - meanG),
+                    kotlin.math.abs(b - meanB),
+                )
+                if (colorDiff <= ROW_BG_TOLERANCE) blank++
+                if (colorDiff <= EDGE_BG_TOLERANCE) edgeBlank++
+                val luma = (r * 299 + g * 587 + b * 114) / 1000
+                if (luma < BORDER_DARK_LUMA) {
+                    darkRun++
+                    if (darkRun > maxDarkRun) maxDarkRun = darkRun
+                } else {
+                    darkRun = 0
                 }
             }
-            whiteRows[y] = white.toFloat() / width >= WHITE_ROW_RATIO
-            edgeWhiteRows[y] = edgeWhite.toFloat() / width >= EDGE_WHITE_ROW_RATIO
+            uniformRows[y] = blank.toFloat() / width >= WHITE_ROW_RATIO
+            edgeUniformRows[y] = edgeBlank.toFloat() / width >= EDGE_WHITE_ROW_RATIO
+            maxDarkRunRows[y] = maxDarkRun
         }
-        return profileFromWhiteRows(pageIndex, height, whiteRows, MIN_GAP_PX, edgeWhiteRows)
+        val blankRows = BooleanArray(height)
+        val edgeBlankRows = BooleanArray(height)
+        for (y in 0 until height) {
+            val neutral = maxOf(meanRowsR[y], meanRowsG[y], meanRowsB[y]) -
+                minOf(meanRowsR[y], meanRowsG[y], meanRowsB[y]) <= NEUTRAL_ROW_CHROMA_TOLERANCE
+            if (neutral) {
+                // 白/灰/黑底（含纵向灰阶渐变）直接按空白行处理。
+                if (uniformRows[y]) blankRows[y] = true
+                if (edgeUniformRows[y]) edgeBlankRows[y] = true
+            }
+        }
+        // 非中性纯色底：只有整段颜色稳定不变才当成背景；变色渐变通常是画面内容而不是空白。
+        var scanY = 0
+        while (scanY < height) {
+            val neutralStart = maxOf(meanRowsR[scanY], meanRowsG[scanY], meanRowsB[scanY]) -
+                minOf(meanRowsR[scanY], meanRowsG[scanY], meanRowsB[scanY]) <= NEUTRAL_ROW_CHROMA_TOLERANCE
+            if (!uniformRows[scanY] || neutralStart) {
+                scanY++
+                continue
+            }
+            var end = scanY
+            var minR = Int.MAX_VALUE
+            var maxR = Int.MIN_VALUE
+            var minG = Int.MAX_VALUE
+            var maxG = Int.MIN_VALUE
+            var minB = Int.MAX_VALUE
+            var maxB = Int.MIN_VALUE
+            while (end < height && uniformRows[end]) {
+                val chroma = maxOf(meanRowsR[end], meanRowsG[end], meanRowsB[end]) -
+                    minOf(meanRowsR[end], meanRowsG[end], meanRowsB[end])
+                if (chroma <= NEUTRAL_ROW_CHROMA_TOLERANCE) break
+                minR = minOf(minR, meanRowsR[end]); maxR = maxOf(maxR, meanRowsR[end])
+                minG = minOf(minG, meanRowsG[end]); maxG = maxOf(maxG, meanRowsG[end])
+                minB = minOf(minB, meanRowsB[end]); maxB = maxOf(maxB, meanRowsB[end])
+                end++
+            }
+            if (end > scanY &&
+                maxR - minR <= COLOR_STABLE_TOLERANCE &&
+                maxG - minG <= COLOR_STABLE_TOLERANCE &&
+                maxB - minB <= COLOR_STABLE_TOLERANCE
+            ) {
+                for (i in scanY until end) {
+                    blankRows[i] = true
+                    if (edgeUniformRows[i]) edgeBlankRows[i] = true
+                }
+            }
+            scanY = if (end > scanY) end else scanY + 1
+        }
+        for (y in 0 until height) {
+            if (maxDarkRunRows[y] < borderMinRun) continue
+            val luma = rowLuma[y]
+            val brighterAbove = y >= 3 && rowLuma[y - 3] - luma >= 35f
+            val brighterBelow = y + 3 < height && rowLuma[y + 3] - luma >= 35f
+            // 画框线是细的深色直线，附近应有明显更亮的背景/画面；整片黑底不算边框。
+            horizontalBorderRows[y] = brighterAbove || brighterBelow
+        }
+        return profileFromWhiteRows(
+            pageIndex,
+            height,
+            blankRows,
+            MIN_GAP_PX,
+            edgeBlankRows,
+            horizontalBorderRows,
+        ).withCaptionMerged(bitmap, row, width, height, horizontalBorderRows)
+    }
+
+    /**
+     * 识别紧贴图片上下方的纯文字块（旁白/独白常排在图片框外的白边里），
+     * 把「文字 - 图片 - 文字」合并回同一个分镜，避免切成多个只有文字或只有画面的分镜。
+     */
+    private fun PageProfile.withCaptionMerged(
+        bitmap: Bitmap,
+        row: IntArray,
+        width: Int,
+        height: Int,
+        horizontalBorderRows: BooleanArray,
+    ): PageProfile {
+        if (segments.isEmpty()) return this
+        val classified = segments.map { segment ->
+            segment.copy(
+                textLike = isTextLikeSegment(
+                    bitmap,
+                    row,
+                    width,
+                    height,
+                    segment,
+                    horizontalBorderRows,
+                ),
+            )
+        }
+        val merged = ArrayList<Segment>(classified.size)
+        for (segment in classified) merged += segment
+
+        val maxGap = CAPTION_MAX_GAP_PX.toFloat() / height
+        // 先合并「文字在上、图片在下」
+        var i = 0
+        while (i < merged.size - 1) {
+            val current = merged[i]
+            val next = merged[i + 1]
+            if (current.textLike && !next.textLike && next.top - current.bottom <= maxGap) {
+                merged[i] = Segment(current.top, next.bottom, textLike = false)
+                merged.removeAt(i + 1)
+            } else {
+                i++
+            }
+        }
+        // 再合并「图片在上、文字在下」
+        i = 0
+        while (i < merged.size - 1) {
+            val current = merged[i]
+            val next = merged[i + 1]
+            if (!current.textLike && next.textLike && next.top - current.bottom <= maxGap) {
+                merged[i] = Segment(current.top, next.bottom, textLike = false)
+                merged.removeAt(i + 1)
+            } else {
+                i++
+            }
+        }
+        return copy(segments = merged)
+    }
+
+    private fun isTextLikeSegment(
+        bitmap: Bitmap,
+        row: IntArray,
+        width: Int,
+        height: Int,
+        segment: Segment,
+        horizontalBorderRows: BooleanArray,
+    ): Boolean {
+        val top = (segment.top * height).toInt().coerceIn(0, height - 1)
+        val bottom = (segment.bottom * height).toInt().coerceIn(top + 1, height)
+        if (bottom - top > CAPTION_MAX_HEIGHT_PX) return false
+        var total = 0
+        var saturated = 0
+        var bw = 0
+        var grayInk = 0
+        for (y in top until bottom) {
+            bitmap.getPixels(row, 0, width, 0, y, width, 1)
+            for (pixel in row) {
+                val r = (pixel shr 16) and 0xFF
+                val g = (pixel shr 8) and 0xFF
+                val b = pixel and 0xFF
+                val maxChannel = maxOf(r, g, b)
+                val minChannel = minOf(r, g, b)
+                if (maxChannel - minChannel > 25) {
+                    saturated++
+                }
+                if ((r >= WHITE_CHANNEL && g >= WHITE_CHANNEL && b >= WHITE_CHANNEL) ||
+                    (r <= BLACK_CHANNEL && g <= BLACK_CHANNEL && b <= BLACK_CHANNEL)
+                ) {
+                    bw++
+                } else if (maxChannel < 100 || minChannel > 180) {
+                    grayInk++
+                }
+            }
+            total += width
+        }
+        if (total <= 0) return false
+        val textStatsMatch = saturated.toFloat() / total <= CAPTION_MAX_SATURATION_RATIO &&
+            bw.toFloat() / total >= CAPTION_MIN_BW_RATIO &&
+            grayInk.toFloat() / total <= CAPTION_MAX_GRAY_INK_RATIO
+        // 有整宽水平边框线的块通常是被画框包住的画面，不按旁白文字合并。
+        val hasHorizontalFrame = (top until bottom).any { horizontalBorderRows[it] }
+        if (hasHorizontalFrame) return false
+        if (textStatsMatch) return true
+        // 彩色对话框：文字统计会被气泡底色拉高饱和度，改用封闭轮廓 + 内部填充区域判定。
+        return hasBubbleEnclosure(bitmap, width, top, bottom)
+    }
+
+    /**
+     * 气泡检测：气泡描边/深色背景视为“墙”，从块边界向内泛洪后，
+     * 剩余未连通的浅色/彩色区域就是被封闭的气泡内部；要求面积和颜色均匀度达到气泡标准，
+     * 避免把字母封闭孔洞或画面中的小块空白误判为气泡。
+     */
+    private fun hasBubbleEnclosure(
+        bitmap: Bitmap,
+        width: Int,
+        top: Int,
+        bottom: Int,
+    ): Boolean {
+        val h = bottom - top
+        if (h <= 0) return false
+        val total = width * h
+        val pixels = IntArray(total)
+        bitmap.getPixels(pixels, 0, width, 0, top, width, h)
+        val barrier = BooleanArray(total)
+        for (i in 0 until total) {
+            val pixel = pixels[i]
+            val a = (pixel ushr 24) and 0xFF
+            if (a < 128) {
+                barrier[i] = true
+                continue
+            }
+            val r = (pixel shr 16) and 0xFF
+            val g = (pixel shr 8) and 0xFF
+            val b = pixel and 0xFF
+            val luma = (r * 299 + g * 587 + b * 114) / 1000
+            barrier[i] = luma < BUBBLE_OUTLINE_LUMA
+        }
+        val visited = BooleanArray(total)
+        val queue = IntArray(total)
+        var head = 0
+        var tail = 0
+        fun enqueue(index: Int) {
+            if (!barrier[index] && !visited[index]) {
+                visited[index] = true
+                queue[tail++] = index
+            }
+        }
+        // 从块的四条边界向内泛洪，标记所有与外部相通的非轮廓像素。
+        for (x in 0 until width) {
+            enqueue(x)
+            enqueue((h - 1) * width + x)
+        }
+        for (y in 1 until h - 1) {
+            enqueue(y * width)
+            enqueue(y * width + width - 1)
+        }
+        while (head < tail) {
+            val idx = queue[head++]
+            val x = idx % width
+            val y = idx / width
+            if (x > 0) enqueue(idx - 1)
+            if (x < width - 1) enqueue(idx + 1)
+            if (y > 0) enqueue(idx - width)
+            if (y < h - 1) enqueue(idx + width)
+        }
+        val minArea = maxOf(BUBBLE_MIN_AREA_PX, (total * BUBBLE_MIN_AREA_RATIO).toInt())
+        for (start in 0 until total) {
+            if (barrier[start] || visited[start]) continue
+            head = 0
+            tail = 0
+            visited[start] = true
+            queue[tail++] = start
+            var area = 0
+            var minX = width
+            var maxX = -1
+            var minY = h
+            var maxY = -1
+            var sumL = 0.0
+            var sumSqL = 0.0
+            while (head < tail) {
+                val idx = queue[head++]
+                area++
+                val x = idx % width
+                val y = idx / width
+                if (x < minX) minX = x
+                if (x > maxX) maxX = x
+                if (y < minY) minY = y
+                if (y > maxY) maxY = y
+                val pixel = pixels[idx]
+                val r = (pixel shr 16) and 0xFF
+                val g = (pixel shr 8) and 0xFF
+                val b = pixel and 0xFF
+                val luma = (r * 299 + g * 587 + b * 114) / 1000.0
+                sumL += luma
+                sumSqL += luma * luma
+                val cx = x
+                val cy = y
+                if (cx > 0) {
+                    val n = idx - 1
+                    if (!barrier[n] && !visited[n]) {
+                        visited[n] = true
+                        queue[tail++] = n
+                    }
+                }
+                if (cx < width - 1) {
+                    val n = idx + 1
+                    if (!barrier[n] && !visited[n]) {
+                        visited[n] = true
+                        queue[tail++] = n
+                    }
+                }
+                if (cy > 0) {
+                    val n = idx - width
+                    if (!barrier[n] && !visited[n]) {
+                        visited[n] = true
+                        queue[tail++] = n
+                    }
+                }
+                if (cy < h - 1) {
+                    val n = idx + width
+                    if (!barrier[n] && !visited[n]) {
+                        visited[n] = true
+                        queue[tail++] = n
+                    }
+                }
+            }
+            if (area < minArea) continue
+            val boxWidth = maxX - minX + 1
+            val boxHeight = maxY - minY + 1
+            if (boxWidth < BUBBLE_MIN_WIDTH_PX || boxHeight < BUBBLE_MIN_HEIGHT_PX) continue
+            val mean = sumL / area
+            val variance = (sumSqL / area - mean * mean).coerceAtLeast(0.0)
+            if (kotlin.math.sqrt(variance) <= BUBBLE_MAX_FILL_STDDEV.toDouble()) {
+                return true
+            }
+        }
+        return false
     }
 
     fun profileFromWhiteRows(
@@ -105,6 +474,7 @@ object WebtoonPanelDetector {
         whiteRows: BooleanArray,
         minGapPx: Int = MIN_GAP_PX,
         edgeWhiteRows: BooleanArray = whiteRows,
+        horizontalBorderRows: BooleanArray? = null,
     ): PageProfile {
         if (height <= 0 || whiteRows.isEmpty()) {
             return PageProfile(pageIndex, 0, 0, 0, emptyList())
@@ -154,7 +524,16 @@ object WebtoonPanelDetector {
             var start = runs[index][0]
             var end = runs[index][1]
             var next = index + 1
-            while (next < runs.size && runs[next][0] - end < minGapPx) {
+            while (next < runs.size) {
+                val gap = runs[next][0] - end
+                if (gap >= minGapPx) break
+                // 间隙很短但两侧贴着的都是水平画框线：这是两个相邻画框而不是同一分镜内部留白。
+                if (gap > 0 && horizontalBorderRows != null &&
+                    end - 1 >= 0 && horizontalBorderRows[end - 1] &&
+                    horizontalBorderRows[runs[next][0]]
+                ) {
+                    break
+                }
                 end = runs[next][1]
                 next++
             }

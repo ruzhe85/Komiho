@@ -812,7 +812,7 @@ class ReaderViewModel @JvmOverloads constructor(
 
     fun onViewerLoaded(viewer: Viewer?) {
         mutableState.update {
-            it.copy(viewer = viewer)
+            it.copy(viewer = viewer, inPanelReadingMode = false, enhanceStatus = null)
         }
     }
 
@@ -1727,6 +1727,20 @@ class ReaderViewModel @JvmOverloads constructor(
         }
     }
 
+    /** 当前显示内容的原始超分状态（"OK" / "SKIP"）；显示与否由状态栏/详细角标设置统一决定。 */
+    fun setEnhanceStatus(status: String?) {
+        mutableState.update { state ->
+            if (state.enhanceStatus == status) state else state.copy(enhanceStatus = status)
+        }
+    }
+
+    /** 当前是否处于分镜阅读内容显示中（页漫分镜卡片 / 条漫分镜）。 */
+    fun setPanelModeActive(active: Boolean) {
+        mutableState.update { state ->
+            if (state.inPanelReadingMode == active) state else state.copy(inPanelReadingMode = active)
+        }
+    }
+
     fun openAutoScrollHelpDialog() {
         mutableState.update { it.copy(dialog = Dialog.AutoScrollHelp) }
     }
@@ -2155,6 +2169,10 @@ class ReaderViewModel @JvmOverloads constructor(
         val menuVisible: Boolean = false,
         /** 分镜卡片显示期间的分镜进度；非空时状态栏页码项显示为“当前分镜/总分镜 [当前页]”。 */
         val panelProgress: PanelProgress? = null,
+        /** 当前显示内容是否为超分结果（"OK" / "SKIP"）；状态栏选中「超分状态」时显示。 */
+        val enhanceStatus: String? = null,
+        /** 当前是否在分镜阅读卡片/分镜浮层中显示（普通模式下详细角标会占用超分状态显示）。 */
+        val inPanelReadingMode: Boolean = false,
         @IntRange(from = -100, to = 100) val brightnessOverlayValue: Int = 0,
 
         // SY -->

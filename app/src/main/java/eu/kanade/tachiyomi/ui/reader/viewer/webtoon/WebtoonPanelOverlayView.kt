@@ -11,6 +11,10 @@ import android.graphics.Paint
 import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Shader
+import android.text.Layout
+import android.text.StaticLayout
+import android.text.TextPaint
+import android.text.TextUtils
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
@@ -47,6 +51,16 @@ private val CUBIC_OUT = Interpolator { t ->
 }
 private const val COVER_SHADOW_ALPHA = 90
 
+/** 条漫分镜模式在章节边界显示的过渡页文案。 */
+data class WebtoonPanelTransitionContent(
+    val topHeader: String,
+    val topTitle: String,
+    val topScanlator: String?,
+    val bottomHeader: String,
+    val bottomTitle: String,
+    val bottomScanlator: String?,
+)
+
 internal class WebtoonPanelOverlayView(context: Context) : View(context) {
 
     private val density = resources.displayMetrics.density
@@ -76,14 +90,19 @@ internal class WebtoonPanelOverlayView(context: Context) : View(context) {
         strokeWidth = 1.8f * density
         strokeCap = Paint.Cap.ROUND
     }
-    private val enhanceBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = 0x99000000.toInt()
-        style = Paint.Style.FILL
-    }
-    private val enhanceTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.WHITE
-        textSize = 11f * scaledDensity
+    private val transitionHeaderPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+        textAlign = Paint.Align.CENTER
+        textSize = 15f * scaledDensity
         typeface = android.graphics.Typeface.DEFAULT_BOLD
+    }
+    private val transitionTitlePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+        textAlign = Paint.Align.CENTER
+        textSize = 20f * scaledDensity
+        typeface = android.graphics.Typeface.DEFAULT_BOLD
+    }
+    private val transitionSubPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+        textAlign = Paint.Align.CENTER
+        textSize = 12f * scaledDensity
     }
 
     private var slices: List<WebtoonPanelRenderSlice> = emptyList()
@@ -116,7 +135,7 @@ internal class WebtoonPanelOverlayView(context: Context) : View(context) {
         )
     }
     private var exitPressed = false
-    private var enhanceStatusText: String? = null
+    private var transitionContent: WebtoonPanelTransitionContent? = null
     private var downX = 0f
     private var downY = 0f
     private var lastY = 0f
@@ -136,6 +155,22 @@ internal class WebtoonPanelOverlayView(context: Context) : View(context) {
         setWillNotDraw(false)
     }
 
+    val isShowingTransition: Boolean
+        get() = transitionContent != null
+
+    fun showTransition(content: WebtoonPanelTransitionContent) {
+        cancelScrollAnimation()
+        finishTransition()
+        slices = emptyList()
+        loading = false
+        scrollY = 0f
+        contentHeightValue = 0f
+        exitPressed = false
+        transitionContent = content
+        visibility = VISIBLE
+        invalidate()
+    }
+
     fun showLoading() {
         cancelScrollAnimation()
         finishTransition()
@@ -144,14 +179,8 @@ internal class WebtoonPanelOverlayView(context: Context) : View(context) {
         scrollY = 0f
         contentHeightValue = 0f
         exitPressed = false
-        enhanceStatusText = null
+        transitionContent = null
         visibility = VISIBLE
-        invalidate()
-    }
-
-    fun setEnhanceStatus(text: String?) {
-        if (enhanceStatusText == text) return
-        enhanceStatusText = text
         invalidate()
     }
 
@@ -180,6 +209,7 @@ internal class WebtoonPanelOverlayView(context: Context) : View(context) {
         scrollY = 0f
         contentHeightValue = computeContentHeight()
         exitPressed = false
+        transitionContent = null
         visibility = VISIBLE
         if (canAnimate) {
             previousSlices = oldSlices
@@ -229,7 +259,7 @@ internal class WebtoonPanelOverlayView(context: Context) : View(context) {
         scrollY = 0f
         contentHeightValue = 0f
         exitPressed = false
-        enhanceStatusText = null
+        transitionContent = null
         visibility = GONE
         invalidate()
     }
@@ -310,6 +340,8 @@ internal class WebtoonPanelOverlayView(context: Context) : View(context) {
             val text = "检测分镜…"
             val baseline = height / 2f - (hintPaint.descent() + hintPaint.ascent()) / 2f
             canvas.drawText(text, width / 2f, baseline, hintPaint)
+        } else if (transitionContent != null) {
+            drawPanelTransition(canvas, transitionContent!!)
         } else if (previousSlices.isNotEmpty() && transitionFraction < 1f) {
             val fraction = transitionFraction
             val oldBase = panelBaseStart(transitionOldContentHeight)
@@ -392,7 +424,6 @@ internal class WebtoonPanelOverlayView(context: Context) : View(context) {
         }
         drawExitButton(canvas)
         PaperPageTexture.drawOver(canvas, width, height)
-        drawEnhanceStatus(canvas)
     }
 
     private fun panelBaseStart(totalHeight: Float): Float =
@@ -449,21 +480,105 @@ internal class WebtoonPanelOverlayView(context: Context) : View(context) {
         canvas.drawLine(right, top, left, bottom, exitIconPaint)
     }
 
-    private fun drawEnhanceStatus(canvas: Canvas) {
-        val text = enhanceStatusText ?: return
-        if (text.isEmpty()) return
-        val padH = 6f * density
-        val padV = 2f * density
-        val margin = 8f * density
-        val metrics = enhanceTextPaint.fontMetrics
-        val textHeight = metrics.descent - metrics.ascent
-        val textWidth = enhanceTextPaint.measureText(text)
-        val left = margin
-        val bottom = height - margin
-        val top = bottom - textHeight - padV * 2f
-        val right = left + textWidth + padH * 2f
-        canvas.drawRoundRect(left, top, right, bottom, 4f * density, 4f * density, enhanceBgPaint)
-        canvas.drawText(text, left + padH, bottom - padV - metrics.descent, enhanceTextPaint)
+    private fun drawPanelTransition(canvas: Canvas, content: WebtoonPanelTransitionContent) {
+        val bg = backgroundPaint.color
+        val luminance = (
+            0.299f * Color.red(bg) +
+                0.587f * Color.green(bg) +
+                0.114f * Color.blue(bg)
+            ) / 255f
+        val textColor = if (luminance < 0.5f) Color.rgb(235, 235, 235) else Color.rgb(35, 35, 35)
+        transitionHeaderPaint.color = textColor
+        transitionTitlePaint.color = textColor
+        transitionSubPaint.color = Color.argb(
+            160,
+            Color.red(textColor),
+            Color.green(textColor),
+            Color.blue(textColor),
+        )
+
+        val contentWidth = (width - 96f * density).toInt().coerceAtLeast(1)
+        val blocks = listOf(
+            buildTransitionBlock(content.topHeader, content.topTitle, content.topScanlator, contentWidth),
+            buildTransitionBlock(content.bottomHeader, content.bottomTitle, content.bottomScanlator, contentWidth),
+        )
+        val spacer = 28f * density
+        val totalHeight = blocks.sumOf { it.height.toDouble() }.toFloat() + spacer
+        var y = ((height - totalHeight) / 2f).coerceAtLeast(24f * density)
+        for ((index, block) in blocks.withIndex()) {
+            drawTransitionBlock(canvas, block, y)
+            y += block.height
+            if (index == 0) y += spacer
+        }
+    }
+
+    private data class TransitionBlock(
+        val header: String,
+        val titleLayout: StaticLayout,
+        val subLayout: StaticLayout?,
+        val headerHeight: Float,
+        val subHeight: Float,
+        val gapAfterHeader: Float,
+        val gapBeforeSub: Float,
+    ) {
+        val height: Int
+            get() = (headerHeight + gapAfterHeader + titleLayout.height + gapBeforeSub + subHeight).toInt()
+    }
+
+    private fun buildTransitionBlock(
+        header: String,
+        title: String,
+        scanlator: String?,
+        contentWidth: Int,
+    ): TransitionBlock {
+        val headerMetrics = transitionHeaderPaint.fontMetrics
+        val headerHeight = headerMetrics.descent - headerMetrics.ascent
+        val titleLayout = StaticLayout.Builder
+            .obtain(title, 0, title.length, transitionTitlePaint, contentWidth)
+            .setAlignment(Layout.Alignment.ALIGN_CENTER)
+            .setIncludePad(false)
+            .setMaxLines(3)
+            .setEllipsize(TextUtils.TruncateAt.END)
+            .build()
+        val subLayout = scanlator
+            ?.takeIf { it.isNotBlank() }
+            ?.let { text ->
+                StaticLayout.Builder
+                    .obtain(text, 0, text.length, transitionSubPaint, contentWidth)
+                    .setAlignment(Layout.Alignment.ALIGN_CENTER)
+                    .setIncludePad(false)
+                    .setMaxLines(2)
+                    .setEllipsize(TextUtils.TruncateAt.END)
+                    .build()
+            }
+        return TransitionBlock(
+            header = header,
+            titleLayout = titleLayout,
+            subLayout = subLayout,
+            headerHeight = headerHeight,
+            subHeight = if (subLayout != null) subLayout.height.toFloat() else 0f,
+            gapAfterHeader = 4f * density,
+            gapBeforeSub = if (subLayout != null) 4f * density else 0f,
+        )
+    }
+
+    private fun drawTransitionBlock(canvas: Canvas, block: TransitionBlock, top: Float) {
+        val headerMetrics = transitionHeaderPaint.fontMetrics
+        var baseline = top - headerMetrics.ascent
+        canvas.drawText(block.header, width / 2f, baseline, transitionHeaderPaint)
+        var y = top + block.headerHeight + block.gapAfterHeader
+        val titleSave = canvas.save()
+        canvas.translate((width - block.titleLayout.width) / 2f, y)
+        block.titleLayout.draw(canvas)
+        canvas.restoreToCount(titleSave)
+        y += block.titleLayout.height + block.gapBeforeSub
+        val subLayout = block.subLayout
+        if (subLayout != null) {
+            val subSave = canvas.save()
+            canvas.translate((width - subLayout.width) / 2f, y)
+            subLayout.draw(canvas)
+            canvas.restoreToCount(subSave)
+        }
     }
 
     private fun exitButtonRect(): RectF {

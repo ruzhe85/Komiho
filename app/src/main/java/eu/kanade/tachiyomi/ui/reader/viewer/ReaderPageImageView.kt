@@ -227,13 +227,33 @@ open class ReaderPageImageView @JvmOverloads constructor(
         panelCardOverlay.onExitPanel = onPanelCardExit
         panelCardOverlay.backgroundColorProvider = panelCardBackgroundColor
         panelCardOverlay.show(bitmap, panel, index, total)
-        panelCardOverlay.setEnhanceStatus(panelEnhanceStatusText)
         panelCardOverlay.bringToFront()
         onPanelCardProgressChanged?.invoke(index, total)
+        notifyEnhanceStatus()
     }
 
-    /** 面板分镜模式下同时显示超分角标（去掉输出分辨率）。 */
-    private var panelEnhanceStatusText: String? = null
+    /** 当前显示内容的精简超分状态（"OK" / "SKIP"）；null 表示超分未开启。 */
+    private var enhanceStatusValue: String? = null
+    /** 详细增强角标文本；是否显示由「显示增强状态」开关实时决定。 */
+    private var enhanceBadgeText: String? = null
+
+    /** 当前页/分镜的超分状态变化时通知外层，用于状态栏的「超分状态」项。 */
+    var onEnhanceStatusChanged: ((String?) -> Unit)? = null
+
+    private fun enhanceStatusEnabled(): Boolean =
+        Injekt.get<ReaderPreferences>().enhancementMode.get() != 0
+
+    private fun resolvedEnhanceStatus(): String? =
+        if (enhanceStatusEnabled()) enhanceStatusValue ?: "SKIP" else null
+
+    internal fun notifyEnhanceStatus() {
+        onEnhanceStatusChanged?.invoke(resolvedEnhanceStatus())
+    }
+
+    internal fun setKnownEnhanceStatus(status: String?) {
+        enhanceStatusValue = status
+        notifyEnhanceStatus()
+    }
 
     /** 分镜卡片内点击“整页”回到整页预览；由 PagerPageHolder 注入。 */
     var onPanelCardExit: (() -> Unit)? = null
@@ -247,6 +267,7 @@ open class ReaderPageImageView @JvmOverloads constructor(
     fun hidePanelCard() {
         panelCardOverlay.hide()
         onPanelCardProgressChanged?.invoke(0, 0)
+        notifyEnhanceStatus()
     }
 
     /**
@@ -464,8 +485,9 @@ open class ReaderPageImageView @JvmOverloads constructor(
         currentDisplayedBitmap = (drawable as? BitmapDrawable)?.bitmap
         // MihonSY: hide any leftover enhancement status from the previous image.
         enhanceStatusView?.visibility = View.GONE
-        panelEnhanceStatusText = null
-        panelCardOverlay.setEnhanceStatus(null)
+        enhanceStatusValue = null
+        enhanceBadgeText = null
+        notifyEnhanceStatus()
         if (drawable is Animatable) {
             prepareAnimatedImageView()
             setAnimatedImage(drawable, config)
@@ -489,8 +511,9 @@ open class ReaderPageImageView @JvmOverloads constructor(
         )
         // MihonSY: hide any leftover enhancement status from the previous image.
         enhanceStatusView?.visibility = View.GONE
-        panelEnhanceStatusText = null
-        panelCardOverlay.setEnhanceStatus(null)
+        enhanceStatusValue = null
+        enhanceBadgeText = null
+        notifyEnhanceStatus()
         if (isAnimated) {
             prepareAnimatedImageView()
             setAnimatedImage(source, config)
@@ -547,6 +570,19 @@ open class ReaderPageImageView @JvmOverloads constructor(
         return tv
     }
 
+    override fun dispatchDraw(canvas: Canvas) {
+        // 实时跟随「显示增强状态」开关：关闭时隐藏详细角标，开启时恢复（无需等下一页重新解码）。
+        enhanceStatusView?.let { tv ->
+            val preferences = Injekt.get<ReaderPreferences>()
+            val show = enhanceBadgeText != null &&
+                preferences.enhancementMode.get() != 0 &&
+                preferences.showEnhancementStatus.get()
+            val target = if (show) View.VISIBLE else View.GONE
+            if (tv.visibility != target) tv.visibility = target
+        }
+        super.dispatchDraw(canvas)
+    }
+
     private fun dpToPx(dp: Float): Int = (dp * resources.displayMetrics.density).toInt()
 
     /**
@@ -567,33 +603,38 @@ open class ReaderPageImageView @JvmOverloads constructor(
      */
     internal fun showEnhancementOutcome(success: Boolean, elapsedMillis: Long, output: String? = null) {
         val preferences = Injekt.get<ReaderPreferences>()
-        if (preferences.enhancementMode.get() == 0 || !preferences.showEnhancementStatus.get()) return
-        val tv = ensureEnhanceStatusView()
-        val badgeText = if (success) {
-            String.format(
-                java.util.Locale.US,
-                "%s %.1fs",
-                enhancementEngineLabel(pageIndex),
-                elapsedMillis / 1000f,
-            )
+        val enabled = preferences.enhancementMode.get() != 0
+        enhanceStatusValue = if (enabled) {
+            if (success && !skipEnhance) "OK" else "SKIP"
         } else {
-            context.getString(R.string.reader_enhancement_skipped)
+            null
         }
-        tv.text = if (success) {
-            // Komiho (2026-09-26): 附输出分辨率（如 1080×1620）—— 降采样核/开关排障时
-            // 直接看最终出图尺寸，不用再猜链路走到哪一步。
-            badgeText + output?.let { " $it" }.orEmpty()
+        if (enabled) {
+            val tv = ensureEnhanceStatusView()
+            val badgeText = if (success) {
+                String.format(
+                    java.util.Locale.US,
+                    "%s %.1fs",
+                    enhancementEngineLabel(pageIndex),
+                    elapsedMillis / 1000f,
+                )
+            } else {
+                context.getString(R.string.reader_enhancement_skipped)
+            }
+            tv.text = if (success) {
+                // Komiho (2026-09-26): 附输出分辨率（如 1080×1620）—— 降采样核/开关排障时
+                // 直接看最终出图尺寸，不用再猜链路走到哪一步。
+                badgeText + output?.let { " $it" }.orEmpty()
+            } else {
+                badgeText
+            }
+            enhanceBadgeText = badgeText
+            tv.visibility = if (preferences.showEnhancementStatus.get()) View.VISIBLE else View.GONE
         } else {
-            badgeText
+            enhanceBadgeText = null
+            enhanceStatusView?.visibility = View.GONE
         }
-        tv.visibility = View.VISIBLE
-        val panelStatus = if (success && !skipEnhance) {
-            enhancementEngineLabel(pageIndex)
-        } else {
-            "SKIP"
-        }
-        panelEnhanceStatusText = panelStatus
-        panelCardOverlay.setEnhanceStatus(panelStatus)
+        notifyEnhanceStatus()
     }
     // MihonSY <--
 
