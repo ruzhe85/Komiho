@@ -70,6 +70,7 @@ import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import okio.Buffer
+import tachiyomi.core.common.i18n.stringResource
 import tachiyomi.core.common.util.lang.withIOContext
 import tachiyomi.core.common.util.lang.withUIContext
 import tachiyomi.core.common.util.system.logcat
@@ -713,22 +714,22 @@ class WebtoonViewer(
     private fun buildPanelTransitionContent(transition: ChapterTransition): WebtoonPanelTransitionContent {
         val from = transition.from
         val to = transition.to
-        val noNext = activity.getString(MR.strings.transition_no_next)
-        val noPrevious = activity.getString(MR.strings.transition_no_previous)
+        val noNext = activity.stringResource(MR.strings.transition_no_next)
+        val noPrevious = activity.stringResource(MR.strings.transition_no_previous)
         return when (transition) {
             is ChapterTransition.Next -> WebtoonPanelTransitionContent(
-                topHeader = activity.getString(MR.strings.transition_finished),
+                topHeader = activity.stringResource(MR.strings.transition_finished),
                 topTitle = from.chapter.name,
                 topScanlator = from.chapter.scanlator,
-                bottomHeader = activity.getString(MR.strings.transition_next),
+                bottomHeader = activity.stringResource(MR.strings.transition_next),
                 bottomTitle = to?.chapter?.name ?: noNext,
                 bottomScanlator = to?.chapter?.scanlator,
             )
             is ChapterTransition.Prev -> WebtoonPanelTransitionContent(
-                topHeader = activity.getString(MR.strings.transition_previous),
+                topHeader = activity.stringResource(MR.strings.transition_previous),
                 topTitle = to?.chapter?.name ?: noPrevious,
                 topScanlator = to?.chapter?.scanlator,
-                bottomHeader = activity.getString(MR.strings.transition_current),
+                bottomHeader = activity.stringResource(MR.strings.transition_current),
                 bottomTitle = from.chapter.name,
                 bottomScanlator = from.chapter.scanlator,
             )

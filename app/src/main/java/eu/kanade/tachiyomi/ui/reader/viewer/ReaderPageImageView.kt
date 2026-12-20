@@ -117,6 +117,15 @@ open class ReaderPageImageView @JvmOverloads constructor(
      * 子视图之上。非纸档位零开销（[PaperPageTexture.drawOver] 直接返回）。
      */
     override fun dispatchDraw(canvas: Canvas) {
+        // 实时跟随「显示增强状态」开关：关闭时隐藏详细角标，开启时恢复（无需等下一页重新解码）。
+        enhanceStatusView?.let { tv ->
+            val preferences = Injekt.get<ReaderPreferences>()
+            val show = enhanceBadgeText != null &&
+                preferences.enhancementMode.get() != 0 &&
+                preferences.showEnhancementStatus.get()
+            val target = if (show) View.VISIBLE else View.GONE
+            if (tv.visibility != target) tv.visibility = target
+        }
         super.dispatchDraw(canvas)
         PaperPageTexture.drawOver(canvas, width, height)
     }
@@ -568,19 +577,6 @@ open class ReaderPageImageView @JvmOverloads constructor(
         addView(tv, lp)
         enhanceStatusView = tv
         return tv
-    }
-
-    override fun dispatchDraw(canvas: Canvas) {
-        // 实时跟随「显示增强状态」开关：关闭时隐藏详细角标，开启时恢复（无需等下一页重新解码）。
-        enhanceStatusView?.let { tv ->
-            val preferences = Injekt.get<ReaderPreferences>()
-            val show = enhanceBadgeText != null &&
-                preferences.enhancementMode.get() != 0 &&
-                preferences.showEnhancementStatus.get()
-            val target = if (show) View.VISIBLE else View.GONE
-            if (tv.visibility != target) tv.visibility = target
-        }
-        super.dispatchDraw(canvas)
     }
 
     private fun dpToPx(dp: Float): Int = (dp * resources.displayMetrics.density).toInt()
