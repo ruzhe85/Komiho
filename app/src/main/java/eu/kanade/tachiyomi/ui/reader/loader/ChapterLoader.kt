@@ -194,6 +194,9 @@ class ChapterLoader(
                     is Format.RemoteArchive -> when {
                         smbIsDirectoryChapter(format.remoteUrl) -> smbDirectoryLoader(format.remoteUrl)
                         webDavIsDirectoryChapter(format.remoteUrl) -> webDavDirectoryLoader(format.remoteUrl)
+                        // Komiho: 115 散图目录章节（URL 尾斜杠）——整目录图片成页，不按归档读。
+                        Cloud115ConnectionStore.isDirectoryChapterUrl(format.remoteUrl) ->
+                            cloud115DirectoryLoader(format.remoteUrl)
                         // Komiho: 远程 .epub 也必须走 EPUB 解析（按 OPF/spine 抽图片），
                         // 否则会被当普通 zip 读、按条目顺序显示一堆 html/css。
                         isRemoteEpubChapter(format.remoteUrl) -> EpubPageLoader(remoteArchiveHandle(format.remoteUrl), context)
@@ -274,6 +277,18 @@ class ChapterLoader(
         // SY: 打开散图目录章节时「顺便」生成历史/书签封面（缺缓存才拉，失败静默）。
         WebDavCoverCache.generateAsync(context, remoteUrl)
         return WebDavDirectoryPageLoader(conn, dirUrl)
+    }
+    // SY <--
+
+    // SY --> Komiho: 115 散图目录章节（`115://<owner>/<dirCid>/`）——连接匹配同归档，
+    // 目录 cid 由 store 解析；打开时顺便生成封面（缺缓存才拉，失败静默）。
+    private fun cloud115DirectoryLoader(remoteUrl: String): Cloud115DirectoryPageLoader {
+        val ref = Cloud115ConnectionStore.parseDirectoryChapterUrl(remoteUrl)
+            ?: throw IOException("115 目录章节 URL 非法: $remoteUrl")
+        val conn = Cloud115ConnectionStore.match(remoteUrl)
+            ?: throw IOException("115 连接不存在（可能已删除）: $remoteUrl")
+        Cloud115CoverCache.generateAsync(context, remoteUrl)
+        return Cloud115DirectoryPageLoader(conn.id, ref.dirCid)
     }
     // SY <--
 

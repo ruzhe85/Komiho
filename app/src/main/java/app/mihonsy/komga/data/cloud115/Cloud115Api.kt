@@ -46,6 +46,7 @@ object Cloud115Api {
     private const val SEARCH_URL = "$BASE/open/ufile/search"
     private const val DOWN_URL = "$BASE/open/ufile/downurl"
     private const val USER_INFO_URL = "$BASE/open/user/info"
+    private const val DIR_INFO_URL = "$BASE/open/folder/get_info"
 
     /** 取链最小间隔：115 对「取链」按请求频次风控（Simple 115 实测值 300ms）。 */
     private const val FETCH_INTERVAL_MS = 300L
@@ -73,6 +74,12 @@ object Cloud115Api {
     private val urlCache = ConcurrentHashMap<String, CachedUrl>()
     private val throttleLock = Any()
     private var lastFetchAt = 0L
+
+    /**
+     * 目录详情缓存（fileId -> 自身名字 + 父 cid）。get_info 命中 770004 限频时上层要能
+     * 优雅降级，所以一次会话内同一目录只查一次；进程内有效，重启重新查。
+     */
+    private val dirInfoCache = ConcurrentHashMap<String, Cloud115DirInfo>()
 
     /** access_token 过期（可刷新后重试）；与 [Cloud115Auth.AuthException] 区分。 */
     private class TokenExpired : IOException("access_token expired")
@@ -238,6 +245,72 @@ object Cloud115Api {
         }
         val entries = flattenEntries(root["data"])
         return entries to (root.str("count")?.toIntOrNull() ?: entries.size)
+    }
+
+    // ------------------------------------------------------------ 目录详情（反查父目录）
+
+    /**
+     * 反查某个目录的详情（自身名字 + 父 cid），散图目录续卷用：由当前目录找到父目录，
+     * 再列父目录得到兄弟卷。
+     *
+     * OpenAPI 的 `/open/folder/get_info` **不给 parent_id**，只给 `paths` 祖先链
+     * （根 → … → 自己）。在链里找到自己取前一项即父；链不含自己时取最后一项。
+     * 少数响应也会带 `parent_id`/`pid`，一并兼容。
+     *
+     * 这个接口极易撞 770004「访问上限」（p115player 实测），所以：
+     *  1. 结果按 fileId 进程内缓存，同目录只查一次；
+     *  2. 失败由调用方 runCatching 吞掉、降级为「不续卷」，不阻断本次阅读。
+     */
+    fun dirInfoOf(connId: String, fileId: String): Cloud115DirInfo {
+        val fid = Cloud115ConnectionStore.normalizeCid(fileId)
+        if (fid == "0") return Cloud115DirInfo("0", "根目录", "0")
+        dirInfoCache[fid]?.let { return it }
+        val info = withToken(connId) { token ->
+            val url = DIR_INFO_URL.toHttpUrl().newBuilder()
+                .addQueryParameter("file_id", fid)
+                .build()
+            val request = Request.Builder()
+                .url(url)
+                .header("Authorization", "Bearer $token")
+                .header("User-Agent", USER_AGENT)
+                .get()
+                .build()
+            val root = asObject(execute(request, "目录详情"), "目录详情")
+            // 770004 等业务错误在 ensureOk 里抛 IOException，由上层降级。
+            ensureOk(root, "目录详情")
+            val data = root["data"]
+            val obj: JsonObject = when (data) {
+                is JsonArray -> data.firstOrNull { it is JsonObject } as? JsonObject
+                    ?: JsonObject(emptyMap<String, JsonElement>())
+                is JsonObject -> data
+                else -> root
+            }
+            val name = obj.str("file_name") ?: obj.str("name") ?: obj.str("n") ?: ""
+            // 优先 paths 祖先链
+            val nodes = (obj["paths"] as? JsonArray) ?: (root["paths"] as? JsonArray)
+            var parent = "0"
+            if (nodes != null && nodes.isNotEmpty()) {
+                val ids = nodes.mapNotNull { node ->
+                    (node as? JsonObject)?.let { n ->
+                        n.str("file_id") ?: n.str("cid") ?: n.str("id")
+                    }?.let { Cloud115ConnectionStore.normalizeCid(it) }
+                }
+                if (ids.isNotEmpty()) {
+                    val idx = ids.indexOf(fid)
+                    val p = if (idx > 0) ids[idx - 1] else ids.last()
+                    if (p.isNotBlank() && p != fid) parent = p
+                }
+            }
+            if (parent == "0") {
+                val direct = obj.str("parent_id") ?: obj.str("pid") ?: root.str("parent_id") ?: root.str("pid")
+                direct?.let { Cloud115ConnectionStore.normalizeCid(it) }
+                    ?.takeIf { it.isNotBlank() && it != fid }
+                    ?.let { parent = it }
+            }
+            Cloud115DirInfo(cid = fid, name = name, parentCid = parent)
+        }
+        dirInfoCache[fid] = info
+        return info
     }
 
     // ------------------------------------------------------------ 取直链
@@ -447,8 +520,12 @@ object Cloud115Api {
     fun invalidateCache(connId: String? = null) {
         if (connId == null) {
             urlCache.clear()
+            dirInfoCache.clear()
         } else {
             urlCache.keys.removeAll { it.startsWith("$connId|") }
+            // 目录父子关系也会随移动/改名变化；这里按 connId 无法区分（键是 fileId），
+            // 但刷新动作罕见，整表清空最安全。
+            dirInfoCache.clear()
         }
     }
 }

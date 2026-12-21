@@ -902,9 +902,12 @@ private fun KomgaMainScreen(
             selectSource(SourceEntry(SOURCE_ID_SMB_PREFIX + conn.id, SourceKind.Smb, conn.displayName()))
             // SY <--
         } else if (chapterUrl.startsWith("115://")) {
-            // Komiho: 115 条目 → 对应连接浏览 tab 定位到父目录（章节 URL 里带 parentCid）。
+            // Komiho: 115 条目 → 对应连接浏览 tab 定位到父目录。
+            // 归档章节 URL 带 parentCid；散图目录章节 URL 的 dirCid 就是目录本身，定位到它。
             val conn = Cloud115ConnectionStore.match(chapterUrl) ?: return
-            cloud115BrowseNavRequest = Cloud115ConnectionStore.parseChapterUrl(chapterUrl)?.parentCid
+            cloud115BrowseNavRequest =
+                Cloud115ConnectionStore.parseDirectoryChapterUrl(chapterUrl)?.dirCid
+                    ?: Cloud115ConnectionStore.parseChapterUrl(chapterUrl)?.parentCid
             selectSource(SourceEntry(SOURCE_ID_CLOUD115_PREFIX + conn.id, SourceKind.Cloud115, conn.displayName()))
         } else {
             // chapterUrl 已是真实绝对路径；LocalFileBrowser 的 navRequest 按「相对当前根的路径」消费，
@@ -8187,6 +8190,9 @@ private fun webDavCrumbName(url: String): String {
  *  会以 400ms/张的节奏持续数分钟占满连接、拖慢其它加载。其余条目随滚动到可见时由行触发。 */
 private const val WEBDAV_COVER_PREFETCH_LIMIT = 12
 
+/** 进入 115 目录时预生成封面的条目上限（归档/目录各一次换直链 + 首图），理由同 WebDAV。 */
+private const val CLOUD115_COVER_PREFETCH_LIMIT = 12
+
 /** WebDAV 浏览页（Phase4 全局首页形态）：挂在 Browse tab 下，连接由顶栏来源按钮决定。
  *  UI 与本地文件浏览器同一套「列表模式」：面包屑（可点快速跳层）+ 列表/紧凑网格 +
  *  排序/显示选项（Tune）。显示模式/排序/列数为独立偏好（webdav_browse_*），不与本地浏览互串；
@@ -9112,12 +9118,13 @@ private suspend fun openWebDavTestFile(
 // SY <--
 
 /**
- * Komiho: 打开 115 压缩包 —— manga = 所在目录（系列），同目录压缩包全部建为章节
- * （翻完自动续卷，与 [openSmbFile] 同构）。
+ * Komiho: 打开 115 文件 —— 归档 vs 散图两条路：
+ *  - 压缩包：manga = 所在目录（系列），同目录压缩包全部建为章节（翻完自动续卷）；
+ *  - 散图（点目录内图片）：manga = 父目录（系列），当前目录 + 父目录下兄弟目录各成一章，
+ *    URL 以 '/' 结尾标识目录章节（与 [openSmbFile] / [openWebDavTestFile] 同构）。
  *
- * 差异只有「兄弟归档来自 [Cloud115Api.listBlocking]」：打开时列一次目录拿同目录其余归档，
- * 失败只影响续卷，不影响本次阅读。文件身份用列表接口给的 `size + 修改时间`，
- * 与 WebDAV/SMB 同一套 `content_key` 机制，进度能跨入口恢复。
+ * 差异只有「兄弟来自 [Cloud115Api.listBlocking]」：打开时列一次目录，失败只影响续卷，
+ * 不影响本次阅读。归档的文件身份用 `size + 修改时间` 走同一套 `content_key`，散图目录不支持。
  */
 private suspend fun openCloud115File(
     context: android.content.Context,
@@ -9126,6 +9133,11 @@ private suspend fun openCloud115File(
     dirLabel: String,
 ) {
     try {
+        // Komiho: 散图——点图片 = 把所在目录当一章打开。
+        if (entry.isImage) {
+            openCloud115ImageDir(context, conn, entry, dirLabel)
+            return
+        }
         val parentCid = entry.parentCid.ifBlank { conn.rootCid }
         // URL 主键用账号级 userId（不是本机 connId）：多设备各自授权时也能对上同一份历史/进度。
         val owner = conn.urlOwnerId()
@@ -9208,6 +9220,139 @@ private suspend fun openCloud115File(
         context.startActivity(ReaderActivity.newIntent(context, mangaId, chapterId, initialPage))
     } catch (e: Throwable) {
         eu.kanade.tachiyomi.diagnostic.DiagLog.e("Cloud115Open", "打开文件失败 name=${entry.name}", e)
+        android.widget.Toast.makeText(
+            context,
+            context.getString(R.string.open_failed, e.message),
+            android.widget.Toast.LENGTH_LONG,
+        ).show()
+    }
+}
+
+/**
+ * Komiho: 打开 115 散图目录 —— 点目录内一张图片，把**所在目录**当一章（整目录图片成页）。
+ *
+ * 系列 = 所在目录的父目录；父目录下的兄弟目录各成一章，读完当前卷自动续到下一卷。
+ * 父 cid 由 [Cloud115Api.dirInfoOf] 反查（get_info 的 paths 祖先链，带进程内缓存）；
+ * 该接口易撞 770004 限频，失败时降级为「当前目录单章」——本次阅读不受影响。
+ * 章节 URL 用尾斜杠目录约定（`115://<owner>/<dirCid>/`），由 ChapterLoader 分派到散图加载器。
+ */
+private suspend fun openCloud115ImageDir(
+    context: android.content.Context,
+    conn: Cloud115Connection,
+    entry: Cloud115Entry,
+    dirLabel: String,
+) {
+    try {
+        val dirCid = Cloud115ConnectionStore.normalizeCid(
+            entry.parentCid.ifBlank { conn.rootCid },
+        )
+        val owner = conn.urlOwnerId()
+        val chapterUrl = Cloud115ConnectionStore.toDirectoryChapterUrl(owner, dirCid)
+
+        // 反查父目录（系列）：失败/根目录时降级——manga = 当前目录，只建单章。
+        val info = runCatching { Cloud115Api.dirInfoOf(conn.id, dirCid) }.getOrNull()
+        val parentCid = info?.parentCid?.takeIf { it.isNotBlank() && it != "0" && it != dirCid }
+        val seriesCid = parentCid ?: dirCid
+        // manga.url 与归档路径同约定（无尾斜杠）：`115://<owner>/<cid>`，
+        // 尾斜杠只用于目录**章节** URL，系列本身不是章节。
+        val mangaUrl = "115://$owner/$seriesCid"
+        // 系列名取父目录名；反查失败时退回当前目录名（dirLabel），再退回文件名。
+        val seriesTitle = info?.name?.takeIf { it.isNotBlank() }
+            ?: dirLabel.takeIf { it.isNotBlank() && it != "…" }
+            ?: entry.name.substringBeforeLast('.').ifBlank { entry.name }
+
+        eu.kanade.tachiyomi.diagnostic.DiagLog.i(
+            "Cloud115Open",
+            "打开散图目录 name=${entry.name} dirCid=$dirCid parentCid=$parentCid " +
+                "mangaUrl=$mangaUrl chapterUrl=$chapterUrl",
+        )
+
+        val (mangaId, chapterId, initialPage) = withContext(Dispatchers.IO) {
+            val mangaRepo = Injekt.get<MangaRepository>()
+            val chapterRepo = Injekt.get<ChapterRepository>()
+            val manga = mangaRepo.getMangaByUrlAndSourceId(mangaUrl, LocalSource.ID)
+                ?: mangaRepo.insertNetworkManga(
+                    listOf(
+                        Manga.create().copy(
+                            source = LocalSource.ID,
+                            url = mangaUrl,
+                            ogTitle = seriesTitle,
+                            favorite = false,
+                            chapterFlags = Manga.CHAPTER_SORTING_NUMBER,
+                        ),
+                    ),
+                ).first()
+            if (manga.ogTitle != seriesTitle) {
+                mangaRepo.update(MangaUpdate(id = manga.id!!, title = seriesTitle))
+            }
+
+            // 被点开那张图在目录内图片自然序里的下标 → 阅读器初始页。
+            // 判据与排序必须和 Cloud115DirectoryPageLoader 一致（isImage + 自然序）。
+            val startPage = runCatching {
+                Cloud115Api.listBlocking(conn.id, dirCid)
+                    .entries
+                    .filter { it.isImage }
+                    .sortedWith { a, b -> a.name.compareToNaturalPinyin(b.name) }
+                    .indexOfFirst { it.name == entry.name }
+                    .takeIf { it >= 0 }
+            }.onFailure {
+                logcat(LogPriority.WARN) { "[Cloud115] 定位点开图片失败，改从第 1 页开始: ${it.message}" }
+            }.getOrNull()
+
+            // 续卷：父目录下的子目录各成一章。父 cid 拿不到时只有当前目录单章（保底见下）。
+            if (parentCid != null) {
+                val siblingDirs = runCatching {
+                    Cloud115Api.listBlocking(conn.id, parentCid).entries.filter { it.isDir }
+                }.onFailure {
+                    logcat(LogPriority.WARN) { "[Cloud115] 卷目录扫描失败: ${it.message}" }
+                }.getOrDefault(emptyList())
+                    .sortedWith { a, b -> a.name.compareToNaturalPinyin(b.name) }
+                val dirNumbers = ChapterNumbering.assign(siblingDirs.map { it.name }, seriesTitle)
+                siblingDirs.forEachIndexed { idx, sib ->
+                    val url = Cloud115ConnectionStore.toDirectoryChapterUrl(
+                        owner,
+                        sib.fid.ifBlank { sib.parentCid },
+                    )
+                    if (chapterRepo.getChapterByUrlAndMangaId(url, manga.id!!) == null) {
+                        chapterRepo.addAll(
+                            listOf(
+                                Chapter.create().copy(
+                                    mangaId = manga.id!!,
+                                    url = url,
+                                    name = sib.name,
+                                    chapterNumber = dirNumbers[idx],
+                                    dateUpload = sib.lastModified.takeIf { it > 0 } ?: 0L,
+                                ),
+                            ),
+                        )
+                    } else {
+                        syncChapterNumber(chapterRepo, url, manga.id!!, dirNumbers[idx])
+                    }
+                }
+            }
+            // 保底：父目录反查失败 / 当前目录不在兄弟列表里 → 仍建当前目录单章，保证读得到。
+            if (chapterRepo.getChapterByUrlAndMangaId(chapterUrl, manga.id!!) == null) {
+                val dirName = dirLabel.takeIf { it.isNotBlank() && it != "…" }
+                    ?: info?.name?.takeIf { it.isNotBlank() }
+                    ?: seriesTitle
+                chapterRepo.addAll(
+                    listOf(
+                        Chapter.create().copy(
+                            mangaId = manga.id!!,
+                            url = chapterUrl,
+                            name = dirName,
+                            chapterNumber = 1.0,
+                        ),
+                    ),
+                )
+            }
+            val chapter = chapterRepo.getChapterByUrlAndMangaId(chapterUrl, manga.id!!)
+                ?: error("115 散图目录章节写入失败")
+            Triple(manga.id!!, chapter.id!!.toLong(), startPage ?: chapter.lastPageRead.toInt())
+        }
+        context.startActivity(ReaderActivity.newIntent(context, mangaId, chapterId, initialPage))
+    } catch (e: Throwable) {
+        eu.kanade.tachiyomi.diagnostic.DiagLog.e("Cloud115Open", "打开散图目录失败 name=${entry.name}", e)
         android.widget.Toast.makeText(
             context,
             context.getString(R.string.open_failed, e.message),
@@ -11908,7 +12053,7 @@ private fun Cloud115BrowsePaneMini(
                         .clickable {
                             when {
                                 entry.isDir -> trail = trail + (entry.fid to entry.name)
-                                entry.isArchive -> onOpenFile(entry, currentLabel)
+                                entry.isArchive || entry.isImage -> onOpenFile(entry, currentLabel)
                                 else -> android.widget.Toast.makeText(
                                     context,
                                     context.getString(R.string.cloud115_unsupported),
@@ -12160,7 +12305,8 @@ private fun Cloud115BrowsePane(
     val onItemOpen: (Cloud115Entry) -> Unit = { e ->
         when {
             e.isDir -> navigateTo(trail + (e.name to e.fid))
-            e.isArchive -> onOpenFile(e, trail.last().first)
+            // Komiho: 散图——点图片也进 openCloud115File，由它分流到目录章节。
+            e.isArchive || e.isImage -> onOpenFile(e, trail.last().first)
             else -> android.widget.Toast.makeText(context, unsupportedTip, android.widget.Toast.LENGTH_SHORT).show()
         }
     }
@@ -12171,7 +12317,7 @@ private fun Cloud115BrowsePane(
                 navigateTo(if (idx >= 0) trail.take(idx + 1) else trail + (e.name to e.fid))
             }
             // 递归命中项拿不到所在目录名（115 的 cid 无法反查名字），传空让系列名回落到文件名。
-            e.isArchive -> onOpenFile(e, "")
+            e.isArchive || e.isImage -> onOpenFile(e, "")
             else -> android.widget.Toast.makeText(context, unsupportedTip, android.widget.Toast.LENGTH_SHORT).show()
         }
         searchActive = false
@@ -12191,6 +12337,35 @@ private fun Cloud115BrowsePane(
     } else {
         visible
     }
+    // SY --> Komiho: 进入目录预生成封面（前 N 个归档/目录），受「显示封面」开关管；
+    // 搜索结果不预生成（跨目录、条目杂），其余随滚动可见由行自身触发。
+    // 切目录自增代号，令上一目录排队中的任务作废（最新目录优先）。
+    val coverContext = LocalContext.current
+    val dirEpoch = remember(displayList, isSearching) {
+        if (isSearching) Cloud115CoverCache.currentEpoch() else Cloud115CoverCache.beginDirectory()
+    }
+    LaunchedEffect(displayList, isSearching, dirEpoch, showCover) {
+        if (isSearching || !showCover) return@LaunchedEffect
+        var enqueued = 0
+        for (e in displayList) {
+            if (enqueued >= CLOUD115_COVER_PREFETCH_LIMIT) break
+            if (e.isDir || e.isArchive) {
+                val coverUrl = if (e.isDir) {
+                    Cloud115ConnectionStore.toDirectoryChapterUrl(conn.urlOwnerId(), e.fid)
+                } else {
+                    Cloud115ConnectionStore.toChapterUrl(
+                        conn.urlOwnerId(),
+                        e.parentCid.ifBlank { dirCid },
+                        e.pickCode,
+                        e.name,
+                    )
+                }
+                Cloud115CoverCache.generateAsync(coverContext, coverUrl, startDelayMs = 0L, epoch = dirEpoch)
+                enqueued++
+            }
+        }
+    }
+    // SY <--
     val onOpenItem: (Cloud115Entry) -> Unit = if (isSearching) {
         onSearchItemOpen
     } else { e ->
@@ -12448,7 +12623,7 @@ private fun Cloud115GridItem(
     if (!showCover) {
         FileGridCell(
             name = entry.name,
-            icon = fileKindIcon(entry.isDir, entry.isArchive),
+            icon = fileKindIcon(entry.isDir, entry.isArchive, entry.isImage),
             iconTint = fileKindTint(entry.isDir, entry.isArchive),
             iconSize = 56.dp,
             clickable = true,
@@ -12494,10 +12669,14 @@ private fun Cloud115GridItem(
 }
 
 /**
- * 115 条目缩略：**只读封面缓存**（打开过的书才有），拿不到就回落文件图标。
+ * 115 条目缩略：归档与目录条目都取封面（散图单文件仍回落图标，避免逐图 GET）。
  *
- * 不在列表里触发生成：115 每个文件都要先换直链，列表几十行会把取链配额烧光
- * （取链 300ms 一条 + 风控）。封面在打开章节时由 Cloud115CoverCache 顺便生成。
+ * 封面复用 Cloud115CoverCache 缓存（键 = 章节 URL，与阅读器打开同键，历史/浏览互通）：
+ *  - 归档：四段文件 URL；
+ *  - 目录：`115://<owner>/<dirCid>/` 尾斜杠目录章节 URL（目录的 fid 就是 cid）。
+ * 「显示封面」开关关时 coverForDisplay 恒 null，仅显示图标不发请求；
+ * 缺失封面按目录代号入队生成（前 12 个由浏览页预取，其余随滚动可见触发）。
+ * coverTick 为重组 key：列表补拉落盘完成即上屏。
  */
 @Composable
 private fun Cloud115CoverThumb(
@@ -12508,45 +12687,60 @@ private fun Cloud115CoverThumb(
     modifier: Modifier = Modifier,
     iconSize: Dp,
 ) {
-    val context = LocalContext.current
-    // 文件名参与 chapterUrl（也就是封面缓存键），所以 key 里必须有 name，
-    // 否则 115 上改名后（pickCode 不变）封面会一直指向旧键、永远不出来。
-    val chapterUrl = remember(conn.id, conn.userId, parentCid, entry.pickCode, entry.name) {
-        Cloud115ConnectionStore.toChapterUrl(
-            conn.urlOwnerId(),
-            parentCid.ifBlank { "0" },
-            entry.pickCode,
-            entry.name,
+    val icon: @Composable () -> Unit = {
+        Icon(
+            fileKindIcon(entry.isDir, entry.isArchive, entry.isImage),
+            contentDescription = null,
+            tint = fileKindTint(entry.isDir, entry.isArchive),
+            modifier = Modifier.size(iconSize),
         )
     }
-    val cover = remember(showCover, chapterUrl) {
-        if (!showCover || entry.isDir || entry.pickCode.isBlank()) {
-            null
+    // 回落也用同尺寸槽，关封面/取不到封面时行高不跳。
+    val fallbackBox: @Composable () -> Unit = {
+        Box(modifier = modifier, contentAlignment = Alignment.Center) { icon() }
+    }
+    if (!showCover || !(entry.isArchive || entry.isDir)) {
+        fallbackBox()
+        return
+    }
+    val context = LocalContext.current
+    val coverTick by Cloud115CoverCache.coverTick.collectAsState()
+    // 缓存键 = 章节 URL：目录用尾斜杠目录 URL（fid 即 cid），归档用四段文件 URL。
+    // 归档名参与 key：115 上改名后（pickCode 不变）封面不会一直指向旧键。
+    val chapterUrl = remember(conn.id, conn.userId, parentCid, entry.fid, entry.pickCode, entry.name) {
+        if (entry.isDir) {
+            Cloud115ConnectionStore.toDirectoryChapterUrl(conn.urlOwnerId(), entry.fid)
         } else {
-            Cloud115CoverCache.coverCachedOnly(context, chapterUrl)
+            Cloud115ConnectionStore.toChapterUrl(
+                conn.urlOwnerId(),
+                parentCid.ifBlank { "0" },
+                entry.pickCode,
+                entry.name,
+            )
         }
     }
-    // 先把 ImageRequest 记住再交给 painter：直接在参数位置 new 的话，每次重组都会造一个
-    // 新请求对象，Coil 认得是新 model，缩略图会反复重载（滚动时明显闪烁）。
-    val model = remember(cover) {
-        cover?.let { ImageRequest.Builder(context).data(it).build() }
+    val cover = remember(chapterUrl, coverTick) {
+        Cloud115CoverCache.coverForDisplay(context, chapterUrl, showCover)
     }
-    val painter = rememberAsyncImagePainter(model)
+    if (cover == null) {
+        fallbackBox()
+        return
+    }
+    val painter = rememberAsyncImagePainter(ImageRequest.Builder(context).data(cover).build())
+    val state by painter.state.collectAsState()
     Box(modifier = modifier, contentAlignment = Alignment.Center) {
-        if (cover != null) {
-            Image(
-                painter = painter,
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize(),
-            )
+        if (state is AsyncImagePainter.State.Success) {
+            val image: @Composable () -> Unit = {
+                Image(
+                    painter = painter,
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
+            if (entry.isDir) FolderCoverFrame { image() } else image()
         } else {
-            Icon(
-                imageVector = fileKindIcon(entry.isDir, entry.isArchive),
-                contentDescription = null,
-                tint = fileKindTint(entry.isDir, entry.isArchive),
-                modifier = Modifier.size(iconSize),
-            )
+            icon()
         }
     }
 }

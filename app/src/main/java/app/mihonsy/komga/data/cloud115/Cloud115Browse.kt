@@ -34,11 +34,17 @@ data class Cloud115Entry(
     /** 是否为可打开的压缩包（当前只做压缩文件；epub/pdf 等暂不列）。 */
     val isArchive: Boolean get() = !isDir && ext in ARCHIVE_EXTS
 
+    /** Komiho: 是否为散图（目录内直接放图片）——点它 = 把所在目录当一章打开。 */
+    val isImage: Boolean get() = !isDir && ext in IMAGE_EXTS
+
     /** 页缓存失效键素材：size + sha1 前 8 位（比 Last-Modified 可靠）。 */
     val fingerprint: String get() = "$size:${sha1.take(8)}"
 
     companion object {
         val ARCHIVE_EXTS = setOf("zip", "cbz", "rar", "cbr", "7z", "cb7")
+
+        /** Komiho: 与 WEBDAV/SMB_IMAGE_EXTS 对齐，散图目录的成页判据。 */
+        val IMAGE_EXTS = setOf("jpg", "jpeg", "png", "gif", "webp", "bmp", "avif", "heic", "heif")
 
         /**
          * 解析一个条目对象。
@@ -88,6 +94,13 @@ data class Cloud115Entry(
             runCatching { this[key]?.jsonPrimitive?.contentOrNull?.toLongOrNull() }.getOrNull()
     }
 }
+
+/** 目录详情（`/open/folder/get_info`）：自身 cid/名字 + 父 cid，散图续卷用。 */
+data class Cloud115DirInfo(
+    val cid: String,
+    val name: String,
+    val parentCid: String,
+)
 
 /** 一次列目录的结果（115 单页上限约 1150，OpenList 默认 200）。 */
 data class Cloud115Page(

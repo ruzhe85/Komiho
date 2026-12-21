@@ -237,6 +237,38 @@ object Cloud115ConnectionStore {
         )
     }
 
+    // ------------------------------------------------------------ 散图目录章节 URL
+    // Komiho: 与 SMB/WebDAV 同约定——目录章节 URL 以 '/' 结尾，指向一个「目录内全是图片」
+    // 的文件夹，整目录图片按自然序成页。格式 `115://<ownerId>/<dirCid>/`（仅两段 + 尾斜杠）。
+    // 与四段文件 URL 天然不冲突：parseChapterUrl 要求 >=4 段，目录 URL 只有 3 段会被拒。
+
+    /** 目录章节 URL：`115://<ownerId>/<dirCid>/`。dirCid 会做规范化（只留数字）。 */
+    fun toDirectoryChapterUrl(ownerId: String, dirCid: String): String =
+        "$CONN_URL_PREFIX$ownerId/${normalizeCid(dirCid)}/"
+
+    /** 是否为散图目录章节（115 且以 '/' 结尾）。 */
+    fun isDirectoryChapterUrl(chapterUrl: String): Boolean =
+        chapterUrl.startsWith(CONN_URL_PREFIX) && chapterUrl.endsWith("/")
+
+    /** 目录章节 URL → (ownerId, dirCid)；非目录章节返回 null。 */
+    fun parseDirectoryChapterUrl(chapterUrl: String): DirectoryChapterRef? {
+        if (!isDirectoryChapterUrl(chapterUrl)) return null
+        // 去掉尾斜杠后应为 `115://owner/cid` 两段；cid 允许空（根目录视为 0）。
+        val rest = chapterUrl.removePrefix(CONN_URL_PREFIX).removeSuffix("/")
+        val parts = rest.split('/', limit = 3)
+        if (parts.size != 2) return null
+        return DirectoryChapterRef(
+            ownerId = parts[0],
+            dirCid = normalizeCid(parts[1]),
+        )
+    }
+
+    /** 目录章节 URL 拆解结果。 */
+    data class DirectoryChapterRef(
+        val ownerId: String,
+        val dirCid: String,
+    )
+
     // ------------------------------------------------------------ 工具
 
     /** 根目录/用户输入的 cid 规范化：只留数字，空 = 0。 */

@@ -8,6 +8,7 @@ import app.mihonsy.komga.data.remote.RemotePageCache
 import app.mihonsy.komga.data.webdav.WebDavCoverCache
 import eu.kanade.tachiyomi.data.coil.decodeCoverBitmap
 import eu.kanade.tachiyomi.util.lang.compareToCaseInsensitiveNaturalOrder
+import eu.kanade.tachiyomi.util.lang.compareToNaturalPinyin
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -26,8 +27,9 @@ import tachiyomi.core.common.util.system.logcat
  * Komiho：115 历史/书签/聚合卡封面 —— 打开章节时「顺便」生成首图封面。
  *
  * 与 [WebDavCoverCache] 同思路（Range 拉尾部中央目录 + 首图条目，通常 < 1MB 流量），
- * 但只覆盖压缩包这一种形态（当前 115 来源只做 cbz/zip/rar/7z）：
- *  - 不做散图目录（115 来源不提供目录章节）；
+ * 覆盖两种形态：
+ *  - 压缩包（cbz/zip/rar/7z）：解析归档取首图；
+ *  - 散图目录章节（URL 尾斜杠）：列目录取第一张图片的直接链接；
  *  - 不做 PDF/MOBI（暂不支持这两类）。
  *
  * 并发与限流直接复用 WebDAV 侧那套并发档位（[WebDavCoverCache.coverConcurrency]），
@@ -60,6 +62,21 @@ object Cloud115CoverCache {
     /** 封面落盘版本号：成功后 +1，展示侧 collect 它作为重组 key。 */
     val coverTick = MutableStateFlow(0L)
 
+    // SY --> Komiho: 浏览列表的目录代号——切换目录后令上一次目录排队中的封面任务作废，
+    // 保证最新目录优先。阅读器「打开章节顺便生成」不传 epoch，不受影响。
+    @Volatile
+    private var activeEpoch = 0L
+
+    /** 进入新目录时自增，返回当前代号（浏览页 effect 与行共用）。 */
+    fun beginDirectory(): Long {
+        activeEpoch++
+        return activeEpoch
+    }
+
+    /** 搜索/无目录切换场景：只取当前代号，不自增。 */
+    fun currentEpoch(): Long = activeEpoch
+    // SY <--
+
     fun isCloud115Chapter(chapterUrl: String): Boolean = chapterUrl.startsWith("115://")
 
     /** 封面缓存文件（不保证存在）。 */
@@ -78,15 +95,18 @@ object Cloud115CoverCache {
         if (!enabled) return null
         val file = coverCachedOnly(context, chapterUrl)
         if (file != null) return file
-        generateAsync(context, chapterUrl, startDelayMs = 0L)
+        generateAsync(context, chapterUrl, startDelayMs = 0L, epoch = activeEpoch)
         return null
     }
 
     /**
      * 异步生成封面。阅读器路径默认延迟 3 秒（避开与阅读线程同时整本缓存/取链的竞态），
      * 列表补拉传 0。延迟在并发槽位外睡，不占槽位。
+     *
+     * @param epoch 浏览列表的目录代号；非空时执行前若已切走目录则作废（最新目录优先）。
+     *              阅读器路径不传，不受列表切换影响。
      */
-    fun generateAsync(context: Context, chapterUrl: String, startDelayMs: Long = 3000L) {
+    fun generateAsync(context: Context, chapterUrl: String, startDelayMs: Long = 3000L, epoch: Long? = null) {
         if (!isCloud115Chapter(chapterUrl)) return
         val target = coverFile(context, chapterUrl) ?: return
         if (target.isFile && target.length() > 0) return
@@ -98,6 +118,7 @@ object Cloud115CoverCache {
 
         val concurrency = WebDavCoverCache.coverConcurrency().coerceAtLeast(1)
         val app = context.applicationContext
+        val myEpoch = epoch
         thread(name = "cloud115-cover", isDaemon = true) {
             if (startDelayMs > 0) Thread.sleep(startDelayMs)
             synchronized(slotLock) {
@@ -105,6 +126,8 @@ object Cloud115CoverCache {
                 activeSlots++
             }
             try {
+                // 切走目录后，上一次目录排队中的任务作废，把节奏让给最新目录。
+                if (myEpoch != null && myEpoch != activeEpoch) return@thread
                 synchronized(paceLock) {
                     val now = android.os.SystemClock.elapsedRealtime()
                     val wait = (BASE_INTERVAL_MS / concurrency).coerceAtLeast(MIN_INTERVAL_FLOOR_MS) -
@@ -128,10 +151,31 @@ object Cloud115CoverCache {
     }
 
     private fun generate(context: Context, chapterUrl: String, target: File) {
-        val ref = Cloud115ConnectionStore.parseChapterUrl(chapterUrl)
-            ?: throw IllegalStateException("115 章节 URL 非法: $chapterUrl")
         val conn = Cloud115ConnectionStore.match(chapterUrl)
             ?: throw IllegalStateException("115 连接不存在（可能已删除）: $chapterUrl")
+        // Komiho: 散图目录章节（URL 尾斜杠）——取目录内第一张图片当封面，走单文件直链，
+        // 不进归档解析。与阅读器 Cloud115DirectoryPageLoader 同判据（isImage + 自然序）。
+        val dir = Cloud115ConnectionStore.parseDirectoryChapterUrl(chapterUrl)
+        if (dir != null) {
+            val first = Cloud115Api.listBlocking(conn.id, dir.dirCid)
+                .entries
+                .filter { it.isImage }
+                .sortedWith { a, b -> a.name.compareToNaturalPinyin(b.name) }
+                .firstOrNull() ?: return
+            val resolved = Cloud115Api.downloadBlocking(conn.id, first.pickCode)
+            val builder = okhttp3.Request.Builder().url(resolved.url)
+            resolved.headers.forEach { (k, v) -> builder.header(k, v) }
+            builder.header("User-Agent", Cloud115Api.USER_AGENT)
+            val raw = Cloud115RandomAccessSource.sharedHttpClient().newCall(builder.build()).use { resp ->
+                if (!resp.isSuccessful) return
+                resp.body?.byteStream()?.use { it.readBytes() }
+            } ?: return
+            val bmp = decodeCoverBitmap("cloud115 dir cover", MAX_PX) { java.io.ByteArrayInputStream(raw) } ?: return
+            writeCover(bmp, target)
+            return
+        }
+        val ref = Cloud115ConnectionStore.parseChapterUrl(chapterUrl)
+            ?: throw IllegalStateException("115 章节 URL 非法: $chapterUrl")
         // 独立 source（不复用阅读器句柄，避免生命周期竞争）；与阅读器共用 fallback 目录，
         // rar/7z 整本缓存通常可直接命中已有文件。
         Cloud115RandomAccessSource(
