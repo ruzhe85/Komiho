@@ -7,6 +7,7 @@ import eu.kanade.tachiyomi.ui.reader.model.ReaderPage
 import eu.kanade.tachiyomi.util.lang.compareToNaturalPinyin
 import eu.kanade.tachiyomi.util.lang.readAllBytesCompact
 import java.io.IOException
+import mihon.core.common.archive.Cloud115LinkGate
 import mihon.core.common.archive.Cloud115RandomAccessSource
 
 // SY --> Komiho: 115 散图目录章节 —— 与 Smb/WebDavDirectoryPageLoader 同构：
@@ -54,19 +55,22 @@ internal class Cloud115DirectoryPageLoader(
         val builder = okhttp3.Request.Builder().url(resolved.url)
         resolved.headers.forEach { (k, v) -> builder.header(k, v) }
         builder.header("User-Agent", Cloud115Api.USER_AGENT)
-        Cloud115RandomAccessSource.sharedHttpClient().newCall(builder.build()).execute().use { r ->
-            // 115 的 403/401 = 风控/访问上限：重取直链无意义且会加重风控，直接报可读错误。
-            if (r.code == 403 || r.code == 401) {
-                throw IOException("115 触发风控（HTTP ${r.code}），请稍后再试：$name")
+        // 过全局单连接闸门：115 直链同刻只允许 1 连接，阅读器并发预取多页必须串行。
+        return Cloud115LinkGate.withConnection {
+            Cloud115RandomAccessSource.sharedHttpClient().newCall(builder.build()).execute().use { r ->
+                // 115 的 403/401 = 风控/访问上限：重取直链无意义且会加重风控，直接报可读错误。
+                if (r.code == 403 || r.code == 401) {
+                    throw IOException("115 触发风控（HTTP ${r.code}），请稍后再试：$name")
+                }
+                if (!r.isSuccessful) throw IOException("115 图片下载失败 HTTP ${r.code}: $name")
+                val body = r.body ?: throw IOException("115 图片响应为空：$name")
+                val bytes = body.byteStream().use { it.readAllBytesCompact(body.contentLength()) }
+                check(bytes.isNotEmpty()) { "115 图片读取为空：$name" }
+                if (bytes.size >= LARGE_PAGE_THRESHOLD) {
+                    DiagLog.d("Cloud115PageRead", "page=${bytes.size}B compact-read name=$name")
+                }
+                bytes
             }
-            if (!r.isSuccessful) throw IOException("115 图片下载失败 HTTP ${r.code}: $name")
-            val body = r.body ?: throw IOException("115 图片响应为空：$name")
-            val bytes = body.byteStream().use { it.readAllBytesCompact(body.contentLength()) }
-            check(bytes.isNotEmpty()) { "115 图片读取为空：$name" }
-            if (bytes.size >= LARGE_PAGE_THRESHOLD) {
-                DiagLog.d("Cloud115PageRead", "page=${bytes.size}B compact-read name=$name")
-            }
-            return bytes
         }
     }
 

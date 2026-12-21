@@ -8190,8 +8190,9 @@ private fun webDavCrumbName(url: String): String {
  *  会以 400ms/张的节奏持续数分钟占满连接、拖慢其它加载。其余条目随滚动到可见时由行触发。 */
 private const val WEBDAV_COVER_PREFETCH_LIMIT = 12
 
-/** 进入 115 目录时预生成封面的条目上限（归档/目录各一次换直链 + 首图），理由同 WebDAV。 */
-private const val CLOUD115_COVER_PREFETCH_LIMIT = 12
+/** 进入 115 目录时预生成封面的条目上限。115 频控严格（770004），封面串行 600ms/张，
+ * 数量太多会与列表请求抢配额，故取小值（约 2~3 秒），其余随滚动可见触发。 */
+private const val CLOUD115_COVER_PREFETCH_LIMIT = 4
 
 /** WebDAV 浏览页（Phase4 全局首页形态）：挂在 Browse tab 下，连接由顶栏来源按钮决定。
  *  UI 与本地文件浏览器同一套「列表模式」：面包屑（可点快速跳层）+ 列表/紧凑网格 +

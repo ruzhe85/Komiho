@@ -18,6 +18,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import logcat.LogPriority
 import mihon.core.common.archive.ArchiveHandle
 import mihon.core.common.archive.ArchiveReader
+import mihon.core.common.archive.Cloud115LinkGate
 import mihon.core.common.archive.Cloud115RandomAccessSource
 import mihon.core.common.archive.RemoteZipReader
 import tachiyomi.core.common.util.system.ImageUtil
@@ -32,8 +33,8 @@ import tachiyomi.core.common.util.system.logcat
  *  - 散图目录章节（URL 尾斜杠）：列目录取第一张图片的直接链接；
  *  - 不做 PDF/MOBI（暂不支持这两类）。
  *
- * 并发与限流直接复用 WebDAV 侧那套并发档位（[WebDavCoverCache.coverConcurrency]），
- * 不新增设置项 —— 两个来源都在打同一个 115/服务器，口径一致才不会被风控。
+ * 并发固定串行（1 路、600ms 间隔），不复用 WebDAV 的可调档位 —— 115 的频控比 WebDAV
+ * 严格得多，打开目录时若像 WebDAV 那样并发 3~8 路，会与列表请求抢配额直接撞 770004。
  * 缓存键 = 章节 URL 的 sha256；封面图 40~70KB，可存上千张，不做自动 LRU。
  */
 object Cloud115CoverCache {
@@ -47,9 +48,13 @@ object Cloud115CoverCache {
     /** 失败退避：同章节失败后 10 分钟内不再尝试（授权失效时不至于反复打请求）。 */
     private const val FAIL_RETRY_MS = 10 * 60 * 1000L
 
-    /** 邻接任务最小间隔：与 WebDAV 封面同口径（并发档位越高越快）。 */
-    private const val BASE_INTERVAL_MS = 400L
-    private const val MIN_INTERVAL_FLOOR_MS = 50L
+    /**
+     * 115 封面生成强制串行 + 固定间隔：115 OpenAPI 频控严格（770004），直链并发连接超限会
+     * 403，且「列目录 + 换直链 + GET」每一步都吃配额。绝不复用 WebDAV 的可调高并发档位
+     * （默认 3、可调到 8）——那会在打开目录时和列表自身请求抢配额，直接把目录打挂。
+     */
+    private const val COVER_CONCURRENCY = 1
+    private const val COVER_INTERVAL_MS = 600L
 
     private val inFlight = mutableSetOf<String>()
     private val failAt = HashMap<String, Long>()
@@ -90,12 +95,14 @@ object Cloud115CoverCache {
     fun coverCachedOnly(context: Context, chapterUrl: String): File? =
         coverFile(context, chapterUrl)?.takeIf { it.isFile && it.length() > 0 }
 
-    /** 展示用封面（115 浏览列表用）：命中直接返回，缺失则排队后台生成。 */
+    /** 展示用封面（115 浏览列表用）：命中直接返回，缺失则排队后台生成。
+     *  延迟 1.2 秒再入队——打开目录时先把配额让给列表自身的 listBlocking，
+     *  否则可见行同时触发封面生成，会与列表请求抢配额撞 770004。 */
     fun coverForDisplay(context: Context, chapterUrl: String, enabled: Boolean): File? {
         if (!enabled) return null
         val file = coverCachedOnly(context, chapterUrl)
         if (file != null) return file
-        generateAsync(context, chapterUrl, startDelayMs = 0L, epoch = activeEpoch)
+        generateAsync(context, chapterUrl, startDelayMs = 1200L, epoch = activeEpoch)
         return null
     }
 
@@ -116,7 +123,8 @@ object Cloud115CoverCache {
         }
         synchronized(inFlight) { if (!inFlight.add(chapterUrl)) return }
 
-        val concurrency = WebDavCoverCache.coverConcurrency().coerceAtLeast(1)
+        // 固定串行（见 COVER_CONCURRENCY 注释）：不读 WebDAV 档位，避免打开目录时并发打爆 115。
+        val concurrency = COVER_CONCURRENCY
         val app = context.applicationContext
         val myEpoch = epoch
         thread(name = "cloud115-cover", isDaemon = true) {
@@ -130,8 +138,7 @@ object Cloud115CoverCache {
                 if (myEpoch != null && myEpoch != activeEpoch) return@thread
                 synchronized(paceLock) {
                     val now = android.os.SystemClock.elapsedRealtime()
-                    val wait = (BASE_INTERVAL_MS / concurrency).coerceAtLeast(MIN_INTERVAL_FLOOR_MS) -
-                        (now - lastStart)
+                    val wait = COVER_INTERVAL_MS - (now - lastStart)
                     if (wait > 0) Thread.sleep(wait)
                     lastStart = android.os.SystemClock.elapsedRealtime()
                 }
@@ -166,9 +173,12 @@ object Cloud115CoverCache {
             val builder = okhttp3.Request.Builder().url(resolved.url)
             resolved.headers.forEach { (k, v) -> builder.header(k, v) }
             builder.header("User-Agent", Cloud115Api.USER_AGENT)
-            val raw = Cloud115RandomAccessSource.sharedHttpClient().newCall(builder.build()).execute().use { resp ->
-                if (!resp.isSuccessful) return
-                resp.body?.byteStream()?.use { it.readBytes() }
+            // 与阅读器共用全局单连接闸门：封面 GET 不能和翻页 GET 并发（115 只允许 1 连接）。
+            val raw = Cloud115LinkGate.withConnection {
+                Cloud115RandomAccessSource.sharedHttpClient().newCall(builder.build()).execute().use { resp ->
+                    if (!resp.isSuccessful) return@withConnection null
+                    resp.body?.byteStream()?.use { it.readBytes() }
+                }
             } ?: return
             val bmp = decodeCoverBitmap("cloud115 dir cover", MAX_PX) { java.io.ByteArrayInputStream(raw) } ?: return
             writeCover(bmp, target)

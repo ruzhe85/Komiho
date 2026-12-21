@@ -213,11 +213,13 @@ class Cloud115RandomAccessSource(
         val call = client.newCall(newRequestBuilder().header("Range", "bytes=0-0").build())
         currentCall = call
         try {
-            call.execute().use { resp ->
-                if (resp.code != 206) {
-                    -1L
-                } else {
-                    resp.header("Content-Range")?.substringAfterLast('/')?.toLongOrNull() ?: -1L
+            Cloud115LinkGate.withConnection {
+                call.execute().use { resp ->
+                    if (resp.code != 206) {
+                        -1L
+                    } else {
+                        resp.header("Content-Range")?.substringAfterLast('/')?.toLongOrNull() ?: -1L
+                    }
                 }
             }
         } finally {
@@ -254,45 +256,47 @@ class Cloud115RandomAccessSource(
             val call = client.newCall(newRequestBuilder().header("Range", "bytes=0-0").build())
             currentCall = call
             try {
-                call.execute().use { resp ->
-                    if (!resp.isSuccessful) {
-                        throw IOException("115 探测失败 HTTP ${resp.code}（$pickCode）")
-                    }
-                    if (resp.code == 206) {
-                        total = resp.header("Content-Range")?.substringAfterLast('/')?.toLongOrNull()
-                            ?: throw IOException("115 未返回 Content-Range（$pickCode）")
-                        remoteFingerprint = fingerprintHint ?: "$total:"
-                    } else {
-                        // 不支持 Range（理论上 115 不会这样）：整本落盘后本地随机读，功能不崩。
-                        val dir = fallbackCacheDir
-                            ?: throw IOException("115 直链不支持 Range，且未提供回退缓存目录")
-                        dir.mkdirs()
-                        val file = fallbackFile(dir, ext)
-                        val tmp = File(dir, file.name + ".part")
-                        val totalLen = resp.header("Content-Length")?.toLongOrNull() ?: -1L
-                        // 不支持 Range ⇒ 只能整本下载，同样要过大文件确认。
-                        if (!RemoteFallbackGate.requestApproval(displayName, totalLen)) {
-                            fallbackDeclined = true
-                            throw RemoteFallbackDeclined(displayName)
+                Cloud115LinkGate.withConnection {
+                    call.execute().use { resp ->
+                        if (!resp.isSuccessful) {
+                            throw IOException("115 探测失败 HTTP ${resp.code}（$pickCode）")
                         }
-                        try {
-                            resp.body?.byteStream()?.use { input ->
-                                tmp.outputStream().use { output ->
-                                    copyWithProgress(input, output, totalLen) { p -> onProgress?.invoke(p) }
-                                }
-                            } ?: throw IOException("115 空响应体（$pickCode）")
-                        } catch (e: Throwable) {
-                            tmp.delete()
-                            throw e
+                        if (resp.code == 206) {
+                            total = resp.header("Content-Range")?.substringAfterLast('/')?.toLongOrNull()
+                                ?: throw IOException("115 未返回 Content-Range（$pickCode）")
+                            remoteFingerprint = fingerprintHint ?: "$total:"
+                        } else {
+                            // 不支持 Range（理论上 115 不会这样）：整本落盘后本地随机读，功能不崩。
+                            val dir = fallbackCacheDir
+                                ?: throw IOException("115 直链不支持 Range，且未提供回退缓存目录")
+                            dir.mkdirs()
+                            val file = fallbackFile(dir, ext)
+                            val tmp = File(dir, file.name + ".part")
+                            val totalLen = resp.header("Content-Length")?.toLongOrNull() ?: -1L
+                            // 不支持 Range ⇒ 只能整本下载，同样要过大文件确认。
+                            if (!RemoteFallbackGate.requestApproval(displayName, totalLen)) {
+                                fallbackDeclined = true
+                                throw RemoteFallbackDeclined(displayName)
+                            }
+                            try {
+                                resp.body?.byteStream()?.use { input ->
+                                    tmp.outputStream().use { output ->
+                                        copyWithProgress(input, output, totalLen) { p -> onProgress?.invoke(p) }
+                                    }
+                                } ?: throw IOException("115 空响应体（$pickCode）")
+                            } catch (e: Throwable) {
+                                tmp.delete()
+                                throw e
+                            }
+                            if (file.exists()) file.delete()
+                            if (!tmp.renameTo(file)) {
+                                tmp.delete()
+                                throw IOException("115 整本缓存落盘失败: ${file.name}")
+                            }
+                            fallback = LocalRandomAccessSource(file)
+                            total = file.length()
+                            remoteFingerprint = fingerprintHint ?: "${file.length()}:"
                         }
-                        if (file.exists()) file.delete()
-                        if (!tmp.renameTo(file)) {
-                            tmp.delete()
-                            throw IOException("115 整本缓存落盘失败: ${file.name}")
-                        }
-                        fallback = LocalRandomAccessSource(file)
-                        total = file.length()
-                        remoteFingerprint = fingerprintHint ?: "${file.length()}:"
                     }
                 }
             } finally {
@@ -322,16 +326,18 @@ class Cloud115RandomAccessSource(
         val call = client.newCall(newRequestBuilder().build())
         currentCall = call
         try {
-            call.execute().use { resp ->
-                if (!resp.isSuccessful) {
-                    throw IOException("115 下载失败 HTTP ${resp.code}（$pickCode）")
-                }
-                val totalLen = resp.header("Content-Length")?.toLongOrNull() ?: -1L
-                resp.body?.byteStream()?.use { input ->
-                    tmp.outputStream().use { output ->
-                        copyWithProgress(input, output, totalLen) { p -> onProgress?.invoke(p) }
+            Cloud115LinkGate.withConnection {
+                call.execute().use { resp ->
+                    if (!resp.isSuccessful) {
+                        throw IOException("115 下载失败 HTTP ${resp.code}（$pickCode）")
                     }
-                } ?: throw IOException("115 空响应体（$pickCode）")
+                    val totalLen = resp.header("Content-Length")?.toLongOrNull() ?: -1L
+                    resp.body?.byteStream()?.use { input ->
+                        tmp.outputStream().use { output ->
+                            copyWithProgress(input, output, totalLen) { p -> onProgress?.invoke(p) }
+                        }
+                    } ?: throw IOException("115 空响应体（$pickCode）")
+                }
             }
         } catch (e: Throwable) {
             // 取消/失败都要删半包：文件名命中的判据是「存在且长度 > 0」，
@@ -412,13 +418,15 @@ class Cloud115RandomAccessSource(
         )
         currentCall = call
         try {
-            call.execute().use { resp ->
-                if (resp.code == 416) return ByteArray(0)
-                if (resp.code == 403 || resp.code == 401) {
-                    throw Cloud115RateLimited(resp.code)
+            Cloud115LinkGate.withConnection {
+                call.execute().use { resp ->
+                    if (resp.code == 416) return@withConnection ByteArray(0)
+                    if (resp.code == 403 || resp.code == 401) {
+                        throw Cloud115RateLimited(resp.code)
+                    }
+                    if (!resp.isSuccessful) throw IOException("115 HTTP ${resp.code}（$pickCode）")
+                    return@withConnection resp.body?.bytes() ?: throw IOException("115 空响应体（$pickCode）")
                 }
-                if (!resp.isSuccessful) throw IOException("115 HTTP ${resp.code}（$pickCode）")
-                return resp.body?.bytes() ?: throw IOException("115 空响应体（$pickCode）")
             }
         } finally {
             currentCall = null
