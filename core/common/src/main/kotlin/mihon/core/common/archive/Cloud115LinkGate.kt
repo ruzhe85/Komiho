@@ -1,7 +1,5 @@
 package mihon.core.common.archive
 
-import eu.kanade.tachiyomi.diagnostic.DiagLog
-
 /**
  * Komiho：115 直链**全局单连接闸门**。
  *
@@ -26,27 +24,14 @@ object Cloud115LinkGate {
     private val gate = Object()
     private var inUse = false
 
-    /** 等待超过这个时长就记一条诊断（排查「翻页卡住」用）。 */
-    private const val SLOW_WAIT_MS = 2000L
-
     /**
      * 独占一个 115 直链连接执行 [block]，同一时刻全局只有一个 block 在跑。
      * 必须短握：只包 `execute()` + 读响应体，别把取链/解码/落盘放进来。
      */
     fun <T> withConnection(block: () -> T): T {
-        val waited = synchronized(gate) {
-            if (!inUse) {
-                inUse = true
-                0L
-            } else {
-                val start = System.currentTimeMillis()
-                while (inUse) gate.wait()
-                inUse = true
-                System.currentTimeMillis() - start
-            }
-        }
-        if (waited >= SLOW_WAIT_MS) {
-            DiagLog.d("Cloud115LinkGate", "直链连接等待 ${waited}ms（并发被串行，符合 115 单连接约束）")
+        synchronized(gate) {
+            while (inUse) gate.wait()
+            inUse = true
         }
         return try {
             block()

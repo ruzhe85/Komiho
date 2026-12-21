@@ -418,7 +418,7 @@ class Cloud115RandomAccessSource(
         )
         currentCall = call
         try {
-            Cloud115LinkGate.withConnection {
+            return Cloud115LinkGate.withConnection {
                 call.execute().use { resp ->
                     if (resp.code == 416) return@withConnection ByteArray(0)
                     if (resp.code == 403 || resp.code == 401) {
