@@ -166,7 +166,7 @@ object Cloud115CoverCache {
             val builder = okhttp3.Request.Builder().url(resolved.url)
             resolved.headers.forEach { (k, v) -> builder.header(k, v) }
             builder.header("User-Agent", Cloud115Api.USER_AGENT)
-            val raw = Cloud115RandomAccessSource.sharedHttpClient().newCall(builder.build()).use { resp ->
+            val raw = Cloud115RandomAccessSource.sharedHttpClient().newCall(builder.build()).execute().use { resp ->
                 if (!resp.isSuccessful) return
                 resp.body?.byteStream()?.use { it.readBytes() }
             } ?: return
