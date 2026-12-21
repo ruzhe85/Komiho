@@ -46,42 +46,32 @@ internal class Cloud115DirectoryPageLoader(
         check(!isRecycled)
     }
 
-    /** 取直链 + GET 单张图片；直链失效（403/401）时强制重取一次再试。 */
+    /** 取直链 + GET 单张图片。115 的 403 是风控（不是普通直链过期），重取只会再撞风控，故直接失败。 */
     private fun fetchBytes(pickCode: String, name: String): ByteArray {
         check(!isRecycled) { "页面读取时章节已被回收（翻页/换章竞态）——重载即恢复" }
-        var force = false
-        var attempt = 0
-        while (true) {
-            val resolved = Cloud115Api.downloadBlocking(connId, pickCode, forceRefresh = force)
-            val builder = okhttp3.Request.Builder().url(resolved.url)
-            resolved.headers.forEach { (k, v) -> builder.header(k, v) }
-            builder.header("User-Agent", Cloud115Api.USER_AGENT)
-            val resp = Cloud115RandomAccessSource.sharedHttpClient().newCall(builder.build()).execute()
-            resp.use { r ->
-                if (r.code == 403 || r.code == 401) {
-                    // 直链过期：下一轮 force 重取，绕过 API 层缓存。
-                    if (attempt >= MAX_REAUTH_RETRIES) {
-                        throw IOException("115 图片拒绝访问（HTTP ${r.code}）：$name")
-                    }
-                    force = true
-                    return@use
-                }
-                if (!r.isSuccessful) throw IOException("115 图片下载失败 HTTP ${r.code}: $name")
-                val body = r.body ?: throw IOException("115 图片响应为空：$name")
-                val bytes = body.byteStream().use { it.readAllBytesCompact(body.contentLength()) }
-                check(bytes.isNotEmpty()) { "115 图片读取为空：$name" }
-                if (bytes.size >= LARGE_PAGE_THRESHOLD) {
-                    DiagLog.d("Cloud115PageRead", "page=${bytes.size}B compact-read name=$name")
-                }
-                return bytes
+        // 用缓存里的直链（downloadBlocking 内部已带 5 分钟缓存与节流）；不 force、不重试。
+        val resolved = Cloud115Api.downloadBlocking(connId, pickCode)
+        val builder = okhttp3.Request.Builder().url(resolved.url)
+        resolved.headers.forEach { (k, v) -> builder.header(k, v) }
+        builder.header("User-Agent", Cloud115Api.USER_AGENT)
+        Cloud115RandomAccessSource.sharedHttpClient().newCall(builder.build()).execute().use { r ->
+            // 115 的 403/401 = 风控/访问上限：重取直链无意义且会加重风控，直接报可读错误。
+            if (r.code == 403 || r.code == 401) {
+                throw IOException("115 触发风控（HTTP ${r.code}），请稍后再试：$name")
             }
-            attempt++
+            if (!r.isSuccessful) throw IOException("115 图片下载失败 HTTP ${r.code}: $name")
+            val body = r.body ?: throw IOException("115 图片响应为空：$name")
+            val bytes = body.byteStream().use { it.readAllBytesCompact(body.contentLength()) }
+            check(bytes.isNotEmpty()) { "115 图片读取为空：$name" }
+            if (bytes.size >= LARGE_PAGE_THRESHOLD) {
+                DiagLog.d("Cloud115PageRead", "page=${bytes.size}B compact-read name=$name")
+            }
+            return bytes
         }
     }
 
     private companion object {
         const val LARGE_PAGE_THRESHOLD = 8 * 1024 * 1024
-        const val MAX_REAUTH_RETRIES = 2
     }
 }
 // SY <--
