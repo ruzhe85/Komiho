@@ -234,6 +234,7 @@ open class ReaderPageImageView @JvmOverloads constructor(
     ) {
         panelCardOverlay.doubleTapZoomEnabled = doubleTapZoom
         panelCardOverlay.onExitPanel = onPanelCardExit
+        panelCardOverlay.onHorizontalSwipe = onPanelCardSwipe
         panelCardOverlay.backgroundColorProvider = panelCardBackgroundColor
         panelCardOverlay.show(bitmap, panel, index, total)
         panelCardOverlay.bringToFront()
@@ -266,6 +267,9 @@ open class ReaderPageImageView @JvmOverloads constructor(
 
     /** 分镜卡片内点击“整页”回到整页预览；由 PagerPageHolder 注入。 */
     var onPanelCardExit: (() -> Unit)? = null
+
+    /** 分镜卡片内横向滑动（dx<0 左滑 / dx>0 右滑）；由 PagerPageHolder 注入。 */
+    var onPanelCardSwipe: ((dx: Float) -> Unit)? = null
 
     /** 分镜卡片底色提供器；由 PagerPageHolder 按当前阅读主题注入。 */
     var panelCardBackgroundColor: (() -> Int)? = null

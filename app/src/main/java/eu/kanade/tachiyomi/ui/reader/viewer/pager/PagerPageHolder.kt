@@ -174,6 +174,11 @@ class PagerPageHolder(
 
     init {
         onPanelCardExit = { exitPanelCard() }
+        onPanelCardSwipe = { dx ->
+            if (viewer.isCurrentItem(item)) {
+                viewer.handlePanelCardSwipe(dx)
+            }
+        }
         panelCardBackgroundColor = {
             val theme = Injekt.get<ReaderPreferences>().readerTheme.get()
             // 纸化档位先铺白，随后 ReaderPageImageView.dispatchDraw 的 PaperPageTexture

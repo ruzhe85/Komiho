@@ -124,11 +124,13 @@ internal class WebtoonPanelOverlayView(context: Context) : View(context) {
     private var downY = 0f
     private var lastY = 0f
     private var moved = false
+    private var horizontalSwipe = false
     private val srcRect = Rect()
     private val destRect = RectF()
 
     var backgroundColorProvider: (() -> Int)? = null
     var onTap: ((x: Float, y: Float) -> Unit)? = null
+    var onHorizontalSwipe: ((forward: Boolean) -> Unit)? = null
     var onTransitionFinished: (() -> Unit)? = null
 
     init {
@@ -574,26 +576,41 @@ internal class WebtoonPanelOverlayView(context: Context) : View(context) {
                 downY = y
                 lastY = y
                 moved = false
+                horizontalSwipe = false
             }
             MotionEvent.ACTION_MOVE -> {
-                val dy = y - lastY
-                if (!moved && (kotlin.math.abs(x - downX) > touchSlop || kotlin.math.abs(y - downY) > touchSlop)) {
+                val dx = x - downX
+                val dyTotal = y - downY
+                if (!moved && (kotlin.math.abs(dx) > touchSlop || kotlin.math.abs(dyTotal) > touchSlop)) {
                     moved = true
+                    horizontalSwipe = kotlin.math.abs(dx) > kotlin.math.abs(dyTotal)
                 }
-                val max = maxScroll()
-                if (max > 0f) {
-                    scrollY = (scrollY - dy).coerceIn(0f, max)
-                    invalidate()
+                if (!horizontalSwipe) {
+                    val dy = y - lastY
+                    val max = maxScroll()
+                    if (max > 0f) {
+                        scrollY = (scrollY - dy).coerceIn(0f, max)
+                        invalidate()
+                    }
                 }
                 lastY = y
             }
             MotionEvent.ACTION_UP -> {
-                if (!moved) {
+                if (moved) {
+                    val dx = x - downX
+                    val threshold = max(touchSlop * 2f, width * 0.08f)
+                    if (horizontalSwipe && kotlin.math.abs(dx) >= threshold) {
+                        onHorizontalSwipe?.invoke(dx < 0f)
+                    }
+                } else {
                     onTap?.invoke(x, y)
                 }
+                moved = false
+                horizontalSwipe = false
             }
             MotionEvent.ACTION_CANCEL -> {
                 moved = false
+                horizontalSwipe = false
             }
         }
         return true

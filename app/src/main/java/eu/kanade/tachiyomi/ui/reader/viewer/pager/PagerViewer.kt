@@ -889,6 +889,17 @@ abstract class PagerViewer(val activity: ReaderActivity) : Viewer {
     }
 
     /**
+     * Komiho: 分镜卡片内左右滑动统一按分镜切换；当前页分镜到头后才交给原有翻页逻辑。
+     * dx<0 左滑按点击右侧处理，dx>0 右滑按点击左侧处理（与 E-Ink 不跟手滑动的方向映射一致）。
+     */
+    fun handlePanelCardSwipe(dx: Float) {
+        when {
+            dx < 0f -> moveRight()
+            dx > 0f -> moveLeft()
+        }
+    }
+
+    /**
      * Moves to the next page.
      */
     open fun moveToNext() {

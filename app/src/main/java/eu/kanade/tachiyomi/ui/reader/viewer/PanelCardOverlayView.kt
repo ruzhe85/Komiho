@@ -11,6 +11,7 @@ import android.graphics.RectF
 import android.view.GestureDetector
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewConfiguration
 import eu.kanade.tachiyomi.ui.reader.panel.Panel
 import tachiyomi.core.common.i18n.stringResource
 import tachiyomi.i18n.MR
@@ -27,6 +28,7 @@ internal class PanelCardOverlayView(context: Context) : View(context) {
 
     private val density = resources.displayMetrics.density
     private val scaledDensity = resources.displayMetrics.scaledDensity
+    private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
     private val exitContentDescription = context.stringResource(MR.strings.panel_card_exit)
 
     private val backgroundPaint = Paint().apply {
@@ -63,8 +65,11 @@ internal class PanelCardOverlayView(context: Context) : View(context) {
     private var actualSize = false
     private var panX = 0f
     private var panY = 0f
+    private var downX = 0f
+    private var downY = 0f
     private var lastX = 0f
     private var lastY = 0f
+    private var horizontalSwipe = false
     private var exitPressed = false
 
     /** 跟随阅读器主题：纯色用主题底色；纸化铺白底，再由 PaperPageTexture 叠加纸纹。 */
@@ -73,6 +78,7 @@ internal class PanelCardOverlayView(context: Context) : View(context) {
 
     /** 跟随阅读器“双击缩放”开关；关闭时单击立即翻格，不做双击 1:1 切换。 */
     var doubleTapZoomEnabled: Boolean = true
+    var onHorizontalSwipe: ((dx: Float) -> Unit)? = null
     var onExitPanel: (() -> Unit)? = null
 
     private val gestureDetector = GestureDetector(
@@ -231,11 +237,13 @@ internal class PanelCardOverlayView(context: Context) : View(context) {
                 invalidate()
                 return true
             }
+            downX = x
+            downY = y
             lastX = x
             lastY = y
-            if (actualSize && isActualLargerThanStage()) {
-                requestParentDisallowIntercept(true)
-            }
+            horizontalSwipe = false
+            // 分镜卡片上的左右滑动由本视图处理为按分镜切换，不能再让 ViewPager 直接翻页。
+            requestParentDisallowIntercept(true)
         }
 
         if (exitPressed) {
@@ -263,7 +271,15 @@ internal class PanelCardOverlayView(context: Context) : View(context) {
 
         when (event.actionMasked) {
             MotionEvent.ACTION_MOVE -> {
-                if (actualSize && event.pointerCount == 1) {
+                val panning = actualSize && event.pointerCount == 1 && isActualLargerThanStage()
+                if (!panning && event.pointerCount == 1 && !horizontalSwipe) {
+                    val dx = x - downX
+                    val dy = y - downY
+                    if (kotlin.math.abs(dx) > touchSlop && kotlin.math.abs(dx) > kotlin.math.abs(dy)) {
+                        horizontalSwipe = true
+                    }
+                }
+                if (panning) {
                     panX += x - lastX
                     panY += y - lastY
                     clampPan()
@@ -280,6 +296,14 @@ internal class PanelCardOverlayView(context: Context) : View(context) {
                 }
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                if (horizontalSwipe && event.actionMasked == MotionEvent.ACTION_UP) {
+                    val dx = x - downX
+                    val threshold = max(touchSlop * 2f, width * 0.08f)
+                    if (kotlin.math.abs(dx) >= threshold) {
+                        onHorizontalSwipe?.invoke(dx)
+                    }
+                }
+                horizontalSwipe = false
                 requestParentDisallowIntercept(false)
             }
         }

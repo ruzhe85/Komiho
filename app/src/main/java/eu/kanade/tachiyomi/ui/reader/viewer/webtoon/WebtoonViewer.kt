@@ -373,6 +373,9 @@ class WebtoonViewer(
             }
         }
         panelOverlay.onTap = { x, y -> handlePanelOverlayTap(x, y) }
+        panelOverlay.onHorizontalSwipe = { forward ->
+            if (forward) nextWebtoonPanel() else prevWebtoonPanel()
+        }
         panelOverlay.onTransitionFinished = {
             panelTransitionActive = false
             flushPanelDeferredRecycles()
