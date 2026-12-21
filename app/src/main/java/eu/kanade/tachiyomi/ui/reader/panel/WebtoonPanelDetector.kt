@@ -50,14 +50,17 @@ object WebtoonPanelDetector {
     private const val CROSS_PAGE_GAP_FACTOR = 2
     private const val WHITE_CHANNEL = 240
     private const val BLACK_CHANNEL = 32
-    private const val WHITE_ROW_RATIO = 0.985f
+    private const val WHITE_ROW_RATIO = 0.995f
     /** 页边裁边用的更严格空白行阈值：几乎整行都必须是浅色或深色（允许少量压缩噪点），
      *  避免把夹带气泡/线稿稀疏像素的空白行误当页面留白裁掉。 */
     private const val EDGE_WHITE_CHANNEL = 220
     private const val EDGE_BLACK_CHANNEL = 44
     private const val EDGE_WHITE_ROW_RATIO = 0.995f
-    /** 整行颜色均匀度判定：与行均值的最大通道差在此范围内即视为该行背景色。 */
-    private const val ROW_BG_TOLERANCE = 30
+    /**
+     * 整行颜色均匀度判定：与行均值的最大通道差在此范围内即视为该行接近底色。
+     * 必须足够严格：平涂插画/地面纹理行色差很小，旧值 30 会把画面内部误当空白间隔切开分镜。
+     */
+    private const val ROW_BG_TOLERANCE = 14
     private const val EDGE_BG_TOLERANCE = 40
     /** 中性色背景（白/灰/黑）的色度容差。 */
     private const val NEUTRAL_ROW_CHROMA_TOLERANCE = 28
@@ -224,17 +227,26 @@ object WebtoonPanelDetector {
             val neutral = maxOf(meanRowsR[y], meanRowsG[y], meanRowsB[y]) -
                 minOf(meanRowsR[y], meanRowsG[y], meanRowsB[y]) <= NEUTRAL_ROW_CHROMA_TOLERANCE
             if (neutral) {
-                // 白/灰/黑底（含纵向灰阶渐变）直接按空白行处理。
-                if (uniformRows[y]) blankRows[y] = true
-                if (edgeUniformRows[y]) edgeBlankRows[y] = true
+                // 只有接近纯白/纯黑的中性底色直接算空白；中灰底交给下面整段纯色稳定性判断，
+                // 避免灰阶渐变画面被逐行判成空白而切碎分镜。
+                val extremeNeutral = minOf(meanRowsR[y], meanRowsG[y], meanRowsB[y]) >= EDGE_WHITE_CHANNEL ||
+                    maxOf(meanRowsR[y], meanRowsG[y], meanRowsB[y]) <= EDGE_BLACK_CHANNEL
+                if (extremeNeutral) {
+                    if (uniformRows[y]) blankRows[y] = true
+                    if (edgeUniformRows[y]) edgeBlankRows[y] = true
+                }
             }
         }
-        // 非中性纯色底：只有整段颜色稳定不变才当成背景；变色渐变通常是画面内容而不是空白。
+        // 中灰/彩色纯色底：只有整段颜色稳定不变才当成背景；变色渐变/纹理画面不是空白。
         var scanY = 0
         while (scanY < height) {
-            val neutralStart = maxOf(meanRowsR[scanY], meanRowsG[scanY], meanRowsB[scanY]) -
-                minOf(meanRowsR[scanY], meanRowsG[scanY], meanRowsB[scanY]) <= NEUTRAL_ROW_CHROMA_TOLERANCE
-            if (!uniformRows[scanY] || neutralStart) {
+            val chromaStart = maxOf(meanRowsR[scanY], meanRowsG[scanY], meanRowsB[scanY]) -
+                minOf(meanRowsR[scanY], meanRowsG[scanY], meanRowsB[scanY])
+            val extremeNeutralStart = chromaStart <= NEUTRAL_ROW_CHROMA_TOLERANCE && (
+                minOf(meanRowsR[scanY], meanRowsG[scanY], meanRowsB[scanY]) >= EDGE_WHITE_CHANNEL ||
+                    maxOf(meanRowsR[scanY], meanRowsG[scanY], meanRowsB[scanY]) <= EDGE_BLACK_CHANNEL
+                )
+            if (!uniformRows[scanY] || extremeNeutralStart) {
                 scanY++
                 continue
             }
@@ -248,7 +260,11 @@ object WebtoonPanelDetector {
             while (end < height && uniformRows[end]) {
                 val chroma = maxOf(meanRowsR[end], meanRowsG[end], meanRowsB[end]) -
                     minOf(meanRowsR[end], meanRowsG[end], meanRowsB[end])
-                if (chroma <= NEUTRAL_ROW_CHROMA_TOLERANCE) break
+                val extremeNeutral = chroma <= NEUTRAL_ROW_CHROMA_TOLERANCE && (
+                    minOf(meanRowsR[end], meanRowsG[end], meanRowsB[end]) >= EDGE_WHITE_CHANNEL ||
+                        maxOf(meanRowsR[end], meanRowsG[end], meanRowsB[end]) <= EDGE_BLACK_CHANNEL
+                    )
+                if (extremeNeutral) break
                 minR = minOf(minR, meanRowsR[end]); maxR = maxOf(maxR, meanRowsR[end])
                 minG = minOf(minG, meanRowsG[end]); maxG = maxOf(maxG, meanRowsG[end])
                 minB = minOf(minB, meanRowsB[end]); maxB = maxOf(maxB, meanRowsB[end])
