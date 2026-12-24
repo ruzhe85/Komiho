@@ -22,6 +22,7 @@
 #include <cmath>
 #include <cstdarg>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <deque>
 #include <mutex>
@@ -215,6 +216,9 @@ bool loadRuntime(Runtime &rt) {
     ok &= resolve(rt.library, "LiteRtCreateOptions", &api.create_options);
     ok &= resolve(rt.library, "LiteRtDestroyOptions", &api.destroy_options);
     ok &= resolve(rt.library, "LiteRtSetOptionsHardwareAccelerators", &api.set_hw_accelerators);
+    ok &= resolve(rt.library, "LiteRtCreateOpaqueOptions", &api.create_opaque_options);
+    ok &= resolve(rt.library, "LiteRtDestroyOpaqueOptions", &api.destroy_opaque_options);
+    ok &= resolve(rt.library, "LiteRtAddOpaqueOptions", &api.add_opaque_options);
     ok &= resolve(rt.library, "LiteRtCreateModelFromFile", &api.create_model_from_file);
     ok &= resolve(rt.library, "LiteRtDestroyModel", &api.destroy_model);
     ok &= resolve(rt.library, "LiteRtGetModelSignature", &api.get_model_signature);
@@ -421,6 +425,37 @@ bool initialize(const Config &config, std::string *error) {
                     where("set_hw_accelerators", status));
     }
     LOGI("environment/options ok; accel=%s", rt.cpu_only ? "CPU" : "NPU");
+
+    // MediaTek NeuroPilot compile options (opaque options payload identifier "mediatek",
+    // TOML-style lines parsed by litert_mediatek_options.cc):
+    //   performance_mode: 3 = TurboBoost; optimization_hint bitmask 3 = LowLatency|DeepFusion.
+    // Only scheduling/QoS hints (no math change); upstream PR #34 verified byte-identical
+    // output with these on/off on Dimensity 9400+. Failure here is non-fatal (defaults used).
+    if (!rt.cpu_only) {
+        static constexpr char kMtkOptionsPayload[] =
+            "performance_mode = 3\noptimization_hint = 3\n";
+        auto *data = static_cast<char *>(std::malloc(sizeof(kMtkOptionsPayload)));
+        if (data != nullptr) {
+            std::memcpy(data, kMtkOptionsPayload, sizeof(kMtkOptionsPayload));
+            LiteRtOpaqueOptions opaque = nullptr;
+            status = rt.api.create_opaque_options(
+                "mediatek", data, [](void *p) { std::free(p); }, &opaque);
+            if (status == STATUS_OK && opaque != nullptr) {
+                status = rt.api.add_opaque_options(rt.options, opaque);
+                if (status == STATUS_OK) {
+                    LOGI("mediatek compile options injected: performance_mode=3 optimization_hint=3");
+                } else {
+                    LOGW("LiteRtAddOpaqueOptions failed: %s; using default NPU scheduling",
+                         where("add_opaque_options", status).c_str());
+                    rt.api.destroy_opaque_options(opaque);
+                }
+            } else {
+                LOGW("LiteRtCreateOpaqueOptions failed: %s; using default NPU scheduling",
+                     where("create_opaque_options", status).c_str());
+                std::free(data);
+            }
+        }
+    }
 
     // 3) 模型：签名/输入输出类型直接从模型读取（不硬编码），再编译。
     status = rt.api.create_model_from_file(rt.env, config.model_path.c_str(), &rt.model);
@@ -785,6 +820,9 @@ const char *Api::firstMissing() const {
     if (create_options == nullptr) return "LiteRtCreateOptions";
     if (destroy_options == nullptr) return "LiteRtDestroyOptions";
     if (set_hw_accelerators == nullptr) return "LiteRtSetOptionsHardwareAccelerators";
+    if (create_opaque_options == nullptr) return "LiteRtCreateOpaqueOptions";
+    if (destroy_opaque_options == nullptr) return "LiteRtDestroyOpaqueOptions";
+    if (add_opaque_options == nullptr) return "LiteRtAddOpaqueOptions";
     if (create_model_from_file == nullptr) return "LiteRtCreateModelFromFile";
     if (destroy_model == nullptr) return "LiteRtDestroyModel";
     if (get_model_signature == nullptr) return "LiteRtGetModelSignature";

@@ -34,6 +34,7 @@ namespace litert_api {
 // 所有 LiteRt* 句柄在 C API 里都是不透明指针。
 using LiteRtEnvironment = void *;
 using LiteRtOptions = void *;
+using LiteRtOpaqueOptions = void *;
 using LiteRtModel = void *;
 using LiteRtCompiledModel = void *;
 using LiteRtTensorBuffer = void *;
@@ -126,6 +127,12 @@ using FnCreateOptions = LiteRtStatus (*)(LiteRtOptions *options);
 using FnDestroyOptions = void (*)(LiteRtOptions options);
 using FnSetHwAccelerators = LiteRtStatus (*)(LiteRtOptions options,
                                              int32_t hardware_accelerators);
+using FnCreateOpaqueOptions = LiteRtStatus (*)(const char *payload_identifier, void *payload_data,
+                                               void (*payload_destructor)(void *payload_data),
+                                               LiteRtOpaqueOptions *options);
+using FnDestroyOpaqueOptions = void (*)(LiteRtOpaqueOptions options);
+using FnAddOpaqueOptions = LiteRtStatus (*)(LiteRtOptions options,
+                                            LiteRtOpaqueOptions opaque_options);
 using FnCreateModelFromFile = LiteRtStatus (*)(LiteRtEnvironment environment, const char *path,
                                                LiteRtModel *model);
 using FnDestroyModel = void (*)(LiteRtModel model);
@@ -176,6 +183,9 @@ struct Api {
     FnCreateOptions create_options = nullptr;
     FnDestroyOptions destroy_options = nullptr;
     FnSetHwAccelerators set_hw_accelerators = nullptr;
+    FnCreateOpaqueOptions create_opaque_options = nullptr;
+    FnDestroyOpaqueOptions destroy_opaque_options = nullptr;
+    FnAddOpaqueOptions add_opaque_options = nullptr;
     FnCreateModelFromFile create_model_from_file = nullptr;
     FnDestroyModel destroy_model = nullptr;
     FnGetModelSignature get_model_signature = nullptr;

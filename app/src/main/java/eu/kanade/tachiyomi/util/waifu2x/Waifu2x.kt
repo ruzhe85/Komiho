@@ -144,8 +144,15 @@ object Waifu2x {
      * the stale extracted `.tflite` copies under `no_backup/mediatek-npu/<id>/` to be
      * re-extracted from the updated plugin APK; without this bump the extracted file
      * would keep the old model.
+     *
+     * 2026-12-24 v7: the v6 models compiled on device but produced wrong output (SPAN
+     * black, W2xEx nearest-neighbour only). The custom pixel-shuffle intermediates had
+     * been created without the TFLite `has_rank` flag and included a 65536-wide reshape;
+     * they are now rewritten with the standard rank-4 NCHW-style chain (all dims <= 512,
+     * `has_rank` set, unused DEQUANTIZE opcode removed). Bump again to drop the v6
+     * extracted copies already on devices.
      */
-    private const val MODEL_CACHE_VERSION = "6"
+    private const val MODEL_CACHE_VERSION = "7"
 
     /**
      * Komiho: picks the context asset for [model] on a device whose on-chip HTP is [arch].

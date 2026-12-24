@@ -1,22 +1,13 @@
 #!/usr/bin/env python3
-"""Rewrite Komiho's MediaTek NPU TFLite models so NeuroPilot can compile them.
+"""Rewrite Komiho's MediaTek NPU TFLite models for NeuroPilot compilation.
 
-Two structural rejections seen in MediaTek's compiler (same 504 chain as the
-upstream mihon_img_upscale PR #34 fix):
-  1. FP16 weights exported as DEQUANTIZE outputs -> conv filter/bias are not
-     constant tensors ("dynamic weight is unsupported").
-  2. The pixel-shuffle tail is RESHAPE(6D) -> TRANSPOSE(6D) -> RESHAPE(4D);
-     Neuron's TRANSPOSE only accepts rank <= 4.
-
-This script:
-  * folds every constant DEQUANTIZE (FLOAT16 -> FLOAT32) into a FLOAT32
-    constant tensor and removes the DEQUANTIZE operator;
-  * replaces the rank-6 pixel-shuffle chain with a rank-4 chain of
-    RESHAPE/TRANSPOSE ops that is algebraically identical;
-  * removes dead tensors and remaps all tensor indices;
-  * audits the result against the MediaTek compiler constraints.
-
-Usage: python fix_mtk_models.py <in_dir> <out_dir>
+v2 (2026-12-24): after the first rewrite compiled and ran fully on NPU, the
+output was wrong (SPAN black / W2xEx just nearest-neighbour). All custom work
+was in the new pixel-shuffle tensors, which were created with the TFLite
+`has_rank` flag unset; every tensor in the original/upstream models has it set.
+This version mirrors the pixel-shuffle chain produced by the upstream verified
+onnx2tf export (rank-4 NCHW-style intermediates + final NHWC transpose) and
+sets `has_rank=True` on every new tensor, dropping the unused DEQUANTIZE opcode.
 """
 import os
 import sys
@@ -25,7 +16,6 @@ import numpy as np
 import ai_edge_litert.tools.flatbuffer_utils as fbu
 
 FLOAT32 = 0
-FLOAT16 = 1
 INT32 = 2
 
 ALLOWED_OPS = {
@@ -45,9 +35,11 @@ def make_tensor(name, shape, dtype, buffer):
     t.name = name.encode()
     t.shape = [int(x) for x in shape]
     t.shapeSignature = None
+    t.hasRank = True
     t.type = dtype
     t.buffer = buffer
     t.isVariable = False
+    t.quantization = fbu.QuantizationParametersT()
     return t
 
 
@@ -66,8 +58,6 @@ def make_op(opcode_index, inputs, outputs):
     op.opcodeIndex = opcode_index
     op.inputs = [int(x) for x in inputs]
     op.outputs = [int(x) for x in outputs]
-    # Existing RESHAPE/TRANSPOSE ops in these MLIR-converted models carry no
-    # builtin options; keep the same shape.
     op.builtinOptionsType = 0
     op.builtinOptions = None
     return op
@@ -80,13 +70,12 @@ def fold_dequantize(m, sg, names, dead, dead_buffers):
             continue
         ti, to = op.inputs[0], op.outputs[0]
         it, ot = sg.tensors[ti], sg.tensors[to]
-        if it.type != FLOAT16 or ot.type != FLOAT32:
+        if it.type != 1 or ot.type != FLOAT32:
             raise RuntimeError(f"unexpected DEQUANTIZE types in={it.type} out={ot.type}")
         buf = m.buffers[it.buffer]
         if buf.data is None or len(buf.data) == 0:
             raise RuntimeError(f"non-constant DEQUANTIZE input tensor {ti} ({it.name})")
-        arr16 = np.frombuffer(bytes(buf.data), dtype="<f2")
-        arr32 = arr16.astype(np.float32)
+        arr32 = np.frombuffer(bytes(buf.data), dtype="<f2").astype(np.float32)
         out_elems = int(np.prod(ot.shape)) if ot.shape else 1
         if arr32.size != out_elems:
             raise RuntimeError(f"dequant size mismatch: {arr32.size} vs {out_elems} for {ot.name}")
@@ -98,6 +87,7 @@ def fold_dequantize(m, sg, names, dead, dead_buffers):
         m.buffers.append(nb)
         ot.buffer = new_buf_idx
         ot.type = FLOAT32
+        ot.hasRank = True
         dead.add(ti)
         dead_buffers.add(it.buffer)
         removed += 1
@@ -112,9 +102,6 @@ def rewrite_pixel_shuffle(m, sg, names, dead, dead_buffers):
     def op_name(op):
         return names[op.opcodeIndex]
 
-    # Locate RESHAPE(rank4->rank>4) -> TRANSPOSE(rank>4) -> RESHAPE(->rank4) by
-    # dataflow rather than adjacency: w2xex has an unrelated RESIZE op listed
-    # between the RESHAPE and TRANSPOSE.
     r0_list = [i for i, op in enumerate(ops)
                if op_name(op) == "RESHAPE" and len(sg.tensors[op.outputs[0]].shape) > 4]
     if len(r0_list) != 1:
@@ -136,10 +123,9 @@ def rewrite_pixel_shuffle(m, sg, names, dead, dead_buffers):
         raise RuntimeError(f"expected exactly one rank-4 RESHAPE after tensor {r2_tensor}, found {r2_list}")
     r2_idx = r2_list[0]
     o2 = ops[r2_idx]
-    r2 = sg.tensors[r2_tensor]
 
-    # Verify the exact 6D transpose semantics: input [1,H,W,c,a,b] perm [0,1,4,2,5,3].
     r1 = sg.tensors[r1_tensor]
+    r2 = sg.tensors[r2_tensor]
     out_t = sg.tensors[o2.outputs[0]]
     if len(r1.shape) != 6 or len(r2.shape) != 6:
         raise RuntimeError("unexpected rank-6 shapes")
@@ -152,49 +138,58 @@ def rewrite_pixel_shuffle(m, sg, names, dead, dead_buffers):
         raise RuntimeError(f"unexpected transpose output shape {r2.shape}")
     if out_t.shape != [1, H * a, W * b, c]:
         raise RuntimeError(f"unexpected pixel-shuffle output shape {out_t.shape}")
+    if c * a * b != r1.shape[3] * r1.shape[4] * r1.shape[5]:
+        raise RuntimeError("unexpected channel factors")
     x_idx = o0.inputs[0]
-    final_shape_const = o2.inputs[1]  # [1, H*a, W*b, c], reused by the last RESHAPE
 
-    # Old intermediates / constants become dead.
     dead.add(o0.outputs[0])
     dead.add(o1.outputs[0])
-    old_shape_const = o0.inputs[1]
-    old_perm_const = o1.inputs[1]
-    for const_idx, label in ((old_shape_const, "6D reshape shape"), (old_perm_const, "6D transpose perm")):
+    old_consts = [o0.inputs[1], o1.inputs[1], o2.inputs[1]]
+    for const_idx in old_consts:
         uses = sum(1 for op in ops if const_idx in op.inputs)
         if uses != 1:
-            raise RuntimeError(f"{label} tensor {const_idx} used {uses} times, refusing to drop")
+            raise RuntimeError(f"pixel-shuffle constant tensor {const_idx} used {uses} times")
         dead.add(const_idx)
-    # Free old constant buffers (unless shared).
-    for const_idx in (old_shape_const, old_perm_const):
         dead_buffers.add(sg.tensors[const_idx].buffer)
 
-    # Append new tensor objects; their old-space indices start at len(sg.tensors).
     base = len(sg.tensors)
     extra = []
-    def add_tensor(name, shape, dtype, buffer):
-        extra.append(make_tensor(name, shape, dtype, buffer))
+
+    def add_extra(t):
+        extra.append(t)
         return base + len(extra) - 1
 
-    c_shape1 = make_constant_i32([1, H * W, c * a, b], "mtk_reshape_shape_0", m.buffers)
-    c_perm1 = make_constant_i32([0, 1, 3, 2], "mtk_transpose_perm_0", m.buffers)
-    c_shape2 = make_constant_i32([1, H, W * b * c, a], "mtk_reshape_shape_1", m.buffers)
-    c_perm2 = make_constant_i32([0, 1, 3, 2], "mtk_transpose_perm_1", m.buffers)
-    extra.append(c_shape1); c_shape1 = base + len(extra) - 1
-    extra.append(c_perm1); c_perm1 = base + len(extra) - 1
-    extra.append(c_shape2); c_shape2 = base + len(extra) - 1
-    extra.append(c_perm2); c_perm2 = base + len(extra) - 1
-    t1 = add_tensor("mtk_ps_reshape_0", [1, H * W, c * a, b], FLOAT32, 0)
-    t2 = add_tensor("mtk_ps_transpose_0", [1, H * W, b, c * a], FLOAT32, 0)
-    t3 = add_tensor("mtk_ps_reshape_1", [1, H, W * b * c, a], FLOAT32, 0)
-    t4 = add_tensor("mtk_ps_transpose_1", [1, H, a, W * b * c], FLOAT32, 0)
+    # Same rank-4 decomposition as the upstream verified export:
+    #   X [1,H,W,C*a*b] (channel order C,a,b)
+    #   TRANSPOSE [0,3,1,2]      -> [1,12,H,W]
+    #   RESHAPE [C*a, b, H, W]   -> [6,2,H,W]
+    #   TRANSPOSE [0,2,3,1]      -> [6,H,W,2]
+    #   RESHAPE [C, a, H, W*b]   -> [3,2,H,2W]
+    #   TRANSPOSE [0,2,1,3]      -> [3,H,2,2W]
+    #   RESHAPE [1,C,2H,2W]      -> [1,3,512,512] (NCHW)
+    #   TRANSPOSE [0,2,3,1]      -> [1,2H,2W,C] (NHWC)
+    c_perm1 = add_extra(make_constant_i32([0, 3, 1, 2], "mtk_ps_perm_nhwc_to_nchw", m.buffers))
+    c_shape1 = add_extra(make_constant_i32([c * a, b, H, W], "mtk_ps_shape_split_ab", m.buffers))
+    c_perm2 = add_extra(make_constant_i32([0, 2, 3, 1], "mtk_ps_perm_2", m.buffers))
+    c_shape2 = add_extra(make_constant_i32([c, a, H, W * b], "mtk_ps_shape_split_ca", m.buffers))
+    c_perm3 = add_extra(make_constant_i32([0, 2, 1, 3], "mtk_ps_perm_3", m.buffers))
+    c_shape3 = add_extra(make_constant_i32([1, c, H * a, W * b], "mtk_ps_shape_nchw_out", m.buffers))
+
+    t1 = add_extra(make_tensor("mtk_ps_nchw", [1, c * a * b, H, W], FLOAT32, 0))
+    r1n = add_extra(make_tensor("mtk_ps_split_ab", [c * a, b, H, W], FLOAT32, 0))
+    t2 = add_extra(make_tensor("mtk_ps_ab_row", [c * a, H, W, b], FLOAT32, 0))
+    r2n = add_extra(make_tensor("mtk_ps_split_ca", [c, a, H, W * b], FLOAT32, 0))
+    t3 = add_extra(make_tensor("mtk_ps_hh", [c, H, a, W * b], FLOAT32, 0))
+    r3n = add_extra(make_tensor("mtk_ps_out_nchw", [1, c, H * a, W * b], FLOAT32, 0))
 
     new_ops = [
-        make_op(reshape_code, [x_idx, c_shape1], [t1]),
-        make_op(transpose_code, [t1, c_perm1], [t2]),
-        make_op(reshape_code, [t2, c_shape2], [t3]),
-        make_op(transpose_code, [t3, c_perm2], [t4]),
-        make_op(reshape_code, [t4, final_shape_const], [o2.outputs[0]]),
+        make_op(transpose_code, [x_idx, c_perm1], [t1]),
+        make_op(reshape_code, [t1, c_shape1], [r1n]),
+        make_op(transpose_code, [r1n, c_perm2], [t2]),
+        make_op(reshape_code, [t2, c_shape2], [r2n]),
+        make_op(transpose_code, [r2n, c_perm3], [t3]),
+        make_op(reshape_code, [t3, c_shape3], [r3n]),
+        make_op(transpose_code, [r3n, c_perm2], [o2.outputs[0]]),
     ]
     return start, t_idx, r2_idx, new_ops, extra
 
@@ -209,15 +204,10 @@ def fix_model(in_path, out_path):
     old_len = len(sg.tensors)
     dead = set()
     dead_buffers = set()
-
-    # 1) Fold DEQUANTIZE constants.
     folded = fold_dequantize(m, sg, names, dead, dead_buffers)
-
-    # 2) Rewrite rank-6 pixel shuffle.
     start, t_idx, r2_idx, new_ps_ops, extra = rewrite_pixel_shuffle(m, sg, names, dead, dead_buffers)
     replaced = {start, t_idx, r2_idx}
 
-    # 3) Build the new operator list in old tensor-index space.
     new_ops = []
     for i, op in enumerate(sg.operators):
         if names[op.opcodeIndex] == "DEQUANTIZE":
@@ -229,7 +219,13 @@ def fix_model(in_path, out_path):
             continue
         new_ops.append(op)
 
-    # 4) Tensor list = kept old tensors + newly appended extras.
+    # Drop unused operator codes (DEQUANTIZE) and remap opcodeIndex.
+    used_codes = sorted({op.opcodeIndex for op in new_ops})
+    code_map = {old: new for new, old in enumerate(used_codes)}
+    m.operatorCodes = [m.operatorCodes[i] for i in used_codes]
+    for op in new_ops:
+        op.opcodeIndex = code_map[op.opcodeIndex]
+
     new_tensors = [t for idx, t in enumerate(sg.tensors) if idx not in dead]
     kept_count = len(new_tensors)
     new_tensors.extend(extra)
@@ -239,6 +235,7 @@ def fix_model(in_path, out_path):
         if idx not in dead:
             old_to_new[idx] = p
             p += 1
+
     def map_idx(idx):
         if idx is None or idx < 0:
             return idx
@@ -253,7 +250,6 @@ def fix_model(in_path, out_path):
         op.outputs = [map_idx(x) for x in op.outputs]
         if getattr(op, "intermediates", None):
             op.intermediates = [map_idx(x) for x in op.intermediates]
-
     sg.tensors = new_tensors
     sg.operators = new_ops
     sg.inputs = [map_idx(x) for x in sg.inputs]
@@ -262,7 +258,6 @@ def fix_model(in_path, out_path):
         for io in list(sd.inputs) + list(sd.outputs):
             io.tensorIndex = map_idx(int(io.tensorIndex))
 
-    # 5) Drop data of dead buffers only if no surviving tensor or metadata uses them.
     used_buffers = {t.buffer for t in new_tensors}
     meta_buffers = {int(md.buffer) for md in m.metadata if md.buffer is not None}
     cleared = 0
@@ -276,8 +271,6 @@ def fix_model(in_path, out_path):
             cleared += 1
 
     fbu.write_model(m, out_path)
-    # Round-trip through read_model so its buffer compaction (removes empty
-    # buffers and remaps tensor references) is baked into the written file.
     raw = open(out_path, "rb").read()
     compacted = fbu.read_model_from_bytearray(raw)
     fbu.write_model(compacted, out_path)
@@ -286,7 +279,7 @@ def fix_model(in_path, out_path):
 
 if __name__ == "__main__":
     if len(sys.argv) != 3:
-        print("usage: fix_mtk_models.py <in_dir> <out_dir>")
+        print("usage: fix_mediatek_tflite.py <in_dir> <out_dir>")
         sys.exit(2)
     in_dir, out_dir = sys.argv[1], sys.argv[2]
     os.makedirs(out_dir, exist_ok=True)
