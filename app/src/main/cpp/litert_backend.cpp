@@ -17,7 +17,9 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
+#include <cctype>
 #include <chrono>
 #include <cmath>
 #include <cstdarg>
@@ -26,6 +28,7 @@
 #include <cstring>
 #include <deque>
 #include <mutex>
+#include <sys/system_properties.h>
 #include <time.h>
 
 namespace litert_backend {
@@ -148,6 +151,50 @@ struct Runtime {
 
 Runtime g_runtime;
 std::mutex g_mutex;
+
+// Lock-free snapshot for last_timing(): the production path gets its timing from
+// process(..., out_timing), so nothing needs to take g_mutex just to read numbers (taking it
+// used to block the finished page behind the next queued inference).
+std::atomic<int64_t> g_last_inference_ms{-1};
+std::atomic<int64_t> g_last_total_ms{-1};
+
+std::string normalizeAlnum(const char *raw) {
+    std::string out;
+    if (raw == nullptr) return out;
+    for (const char *p = raw; *p != '\0'; ++p) {
+        const unsigned char c = static_cast<unsigned char>(*p);
+        if (std::isalnum(c)) out.push_back(static_cast<char>(std::toupper(c)));
+    }
+    return out;
+}
+
+/** SoC identifier such as "MT6991" (ro.soc.model first, board/hardware as fallback). */
+std::string readSocModel() {
+    char buf[PROP_VALUE_MAX] = {0};
+    if (__system_property_get("ro.soc.model", buf) > 0) {
+        const std::string soc = normalizeAlnum(buf);
+        if (!soc.empty()) return soc;
+    }
+    if (__system_property_get("ro.board.platform", buf) > 0) {
+        const std::string soc = normalizeAlnum(buf);
+        if (!soc.empty()) return soc;
+    }
+    return std::string();
+}
+
+/**
+ * MediaTek compile options are skipped on the new-architecture NPU generations
+ * (MT6993 / Dimensity 9500 NPU 990, MT6995 / Dimensity 9600 Pro NPU 1090) and unknown SoCs.
+ *
+ * On MT6995 the vendor runtime aborted inside compilation right after these hints were applied,
+ * and that generation is not supported by the bundled LiteRT 2.3.0 MediaTek plugin anyway.
+ * All older MTK SoCs (7/8 series, 9300/9400, including JIT-only models such as MT6881 that
+ * are absent from the AOT SoC table) keep the validated TurboBoost + LowLatency|DeepFusion hosts.
+ */
+bool allowMtkCompileOptions(const std::string &soc) {
+    if (soc.empty()) return false;
+    return soc.rfind("MT6993", 0) != 0 && soc.rfind("MT6995", 0) != 0;
+}
 
 void setError(const char *message, const std::string &detail = std::string()) {
     g_runtime.error = message != nullptr ? message : "";
@@ -345,9 +392,12 @@ void shutdownLocked() {
 }
 
 inline uint8_t toByte(float value) {
-    if (!(value > 0.0f)) return 0;  // 同时挡掉 NaN
-    if (value >= 1.0f) return 255;
-    return static_cast<uint8_t>(value * 255.0f + 0.5f);
+    // Branchless clamp (NaN -> 0 via the first comparison): keeps the hot output-paste loop
+    // vectorisable instead of branching per channel.
+    float x = value;
+    x = x > 0.0f ? x : 0.0f;
+    x = x < 1.0f ? x : 1.0f;
+    return static_cast<uint8_t>(x * 255.0f + 0.5f);
 }
 
 }  // namespace
@@ -358,6 +408,8 @@ bool initialize(const Config &config, std::string *error) {
     g_runtime.abort.store(false);
     g_runtime.progress.store(0);
     g_runtime.timing = Timing{};
+    g_last_inference_ms.store(-1);
+    g_last_total_ms.store(-1);
     g_runtime.error.clear();
     g_runtime.error_detail.clear();
 
@@ -431,7 +483,12 @@ bool initialize(const Config &config, std::string *error) {
     //   performance_mode: 3 = TurboBoost; optimization_hint bitmask 3 = LowLatency|DeepFusion.
     // Only scheduling/QoS hints (no math change); upstream PR #34 verified byte-identical
     // output with these on/off on Dimensity 9400+. Failure here is non-fatal (defaults used).
-    if (!rt.cpu_only) {
+    // Gate by SoC generation: new-architecture NPUs / unknown SoCs keep vendor defaults (see
+    // allowMtkCompileOptions()).
+    const std::string soc = readSocModel();
+    LOGI("soc model=%s", soc.empty() ? "unknown" : soc.c_str());
+    const bool inject_mtk_options = !rt.cpu_only && allowMtkCompileOptions(soc);
+    if (inject_mtk_options) {
         static constexpr char kMtkOptionsPayload[] =
             "performance_mode = 3\noptimization_hint = 3\n";
         auto *data = static_cast<char *>(std::malloc(sizeof(kMtkOptionsPayload)));
@@ -455,6 +512,9 @@ bool initialize(const Config &config, std::string *error) {
                 std::free(data);
             }
         }
+    } else if (!rt.cpu_only) {
+        LOGI("mediatek compile options skipped (soc=%s new-arch/unknown); using NPU defaults",
+             soc.empty() ? "unknown" : soc.c_str());
     }
 
     // 3) 模型：签名/输入输出类型直接从模型读取（不硬编码），再编译。
@@ -623,8 +683,11 @@ int progress() {
 }
 
 Timing last_timing() {
-    std::lock_guard<std::mutex> lock(g_mutex);
-    return g_runtime.timing;
+    // Lock-free: never block the finished page's Kotlin thread behind another inference.
+    Timing t;
+    t.inference_ms = g_last_inference_ms.load(std::memory_order_relaxed);
+    t.total_ms = g_last_total_ms.load(std::memory_order_relaxed);
+    return t;
 }
 
 const char *last_error() {
@@ -636,7 +699,11 @@ const char *last_error_detail() {
 }
 
 bool process(const uint8_t *rgba, int width, int height, std::vector<uint8_t> *out, int *out_width,
-             int *out_height, std::string *error) {
+             int *out_height, std::string *error, Timing *out_timing) {
+    if (out_timing != nullptr) {
+        out_timing->inference_ms = -1;
+        out_timing->total_ms = -1;
+    }
     std::lock_guard<std::mutex> lock(g_mutex);
     Runtime &rt = g_runtime;
     if (!rt.initialized) {
@@ -688,17 +755,23 @@ bool process(const uint8_t *rgba, int width, int height, std::vector<uint8_t> *o
             const int oy = ty * stride;
 
             // 1) 灌入 tile×tile 窗口：左上角 = (ox-pad, oy-pad)，越界按边缘复制。
+            //    x 方向的源偏移/夹取按列预计算一次（每行复用），内层循环去掉 clamp。
+            int sx_map[kTileSize];
+            for (int x = 0; x < tile; ++x) {
+                const int sx = std::clamp(ox - pad + x, 0, width - 1);
+                sx_map[x] = sx * 4;
+            }
+            static constexpr float kInv255 = 1.0f / 255.0f;
             for (int y = 0; y < tile; ++y) {
                 const int sy = std::clamp(oy - pad + y, 0, height - 1);
                 const uint8_t *src_row = rgba + static_cast<size_t>(sy) * width * 4;
                 float *dst_row = input_host + static_cast<size_t>(y) * tile * 3;
                 for (int x = 0; x < tile; ++x) {
-                    const int sx = std::clamp(ox - pad + x, 0, width - 1);
-                    const uint8_t *px = src_row + static_cast<size_t>(sx) * 4;
+                    const uint8_t *px = src_row + sx_map[x];
                     float *dst = dst_row + static_cast<size_t>(x) * 3;
-                    dst[0] = px[0] / 255.0f;
-                    dst[1] = px[1] / 255.0f;
-                    dst[2] = px[2] / 255.0f;
+                    dst[0] = px[0] * kInv255;
+                    dst[1] = px[1] * kInv255;
+                    dst[2] = px[2] * kInv255;
                 }
             }
 
@@ -740,17 +813,18 @@ bool process(const uint8_t *rgba, int width, int height, std::vector<uint8_t> *o
             const float *out_floats = static_cast<const float *>(host);
             const int valid = stride * scale;
             const int origin = pad * scale;
-            for (int dy = 0; dy < valid; ++dy) {
-                const int dst_y = oy * scale + dy;
-                if (dst_y >= out_h) break;
+            const int dst_x0 = ox * scale;
+            const int dst_y0 = oy * scale;
+            const int valid_w = std::min(valid, out_w - dst_x0);
+            const int valid_h = std::min(valid, out_h - dst_y0);
+            for (int dy = 0; dy < valid_h; ++dy) {
                 const float *src_row =
                     out_floats + (static_cast<size_t>(origin + dy) * out_hw + origin) * 3;
-                uint8_t *dst_row = out->data() + static_cast<size_t>(dst_y) * out_w * 4;
-                for (int dx = 0; dx < valid; ++dx) {
-                    const int dst_x = ox * scale + dx;
-                    if (dst_x >= out_w) break;
+                uint8_t *dst_row =
+                    out->data() + (static_cast<size_t>(dst_y0 + dy) * out_w + dst_x0) * 4;
+                for (int dx = 0; dx < valid_w; ++dx) {
                     const float *p = src_row + static_cast<size_t>(dx) * 3;
-                    uint8_t *q = dst_row + static_cast<size_t>(dst_x) * 4;
+                    uint8_t *q = dst_row + static_cast<size_t>(dx) * 4;
                     q[0] = toByte(p[0]);
                     q[1] = toByte(p[1]);
                     q[2] = toByte(p[2]);
@@ -771,6 +845,9 @@ bool process(const uint8_t *rgba, int width, int height, std::vector<uint8_t> *o
 
     rt.timing.inference_ms = inference_ms;
     rt.timing.total_ms = elapsedMs(page_start);
+    g_last_inference_ms.store(inference_ms, std::memory_order_relaxed);
+    g_last_total_ms.store(rt.timing.total_ms, std::memory_order_relaxed);
+    if (out_timing != nullptr) *out_timing = rt.timing;
     rt.progress.store(100, std::memory_order_relaxed);
     if (out_width != nullptr) *out_width = out_w;
     if (out_height != nullptr) *out_height = out_h;

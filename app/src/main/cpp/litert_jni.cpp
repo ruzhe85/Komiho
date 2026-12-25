@@ -53,6 +53,16 @@ jstring toString(JNIEnv *env, const std::string &value) {
     return env->NewStringUTF(value.c_str());
 }
 
+/** 把本次调用的耗时拆分写回 Kotlin（布局：[0]=total_ms, [1]=inference_ms；失败时均为 -1）。 */
+void writeTiming(JNIEnv *env, jlongArray out, const litert_backend::Timing &timing) {
+    if (out == nullptr || env->GetArrayLength(out) < 2) return;
+    const jlong values[2] = {
+        static_cast<jlong>(timing.total_ms),
+        static_cast<jlong>(timing.inference_ms),
+    };
+    env->SetLongArrayRegion(out, 0, 2, values);
+}
+
 }  // namespace
 
 extern "C" JNIEXPORT jstring JNICALL
@@ -133,8 +143,13 @@ Java_eu_kanade_tachiyomi_util_waifu2x_LiteRtNative_nativeTileSize(JNIEnv *, jobj
 extern "C" JNIEXPORT jbyteArray JNICALL
 Java_eu_kanade_tachiyomi_util_waifu2x_LiteRtNative_nativeProcess(JNIEnv *env, jobject,
                                                                 jbyteArray jRgba, jint width,
-                                                                jint height) {
-    if (jRgba == nullptr || width <= 0 || height <= 0) return nullptr;
+                                                                jint height,
+                                                                jlongArray jTimingOut) {
+    litert_backend::Timing timing{};
+    if (jRgba == nullptr || width <= 0 || height <= 0) {
+        writeTiming(env, jTimingOut, timing);
+        return nullptr;
+    }
     const jsize length = env->GetArrayLength(jRgba);
     const jsize expected = width * height * 4;
     if (length < expected) {
@@ -143,6 +158,7 @@ Java_eu_kanade_tachiyomi_util_waifu2x_LiteRtNative_nativeProcess(JNIEnv *env, jo
                             "nativeProcess: input too small %d < %d",
                             length,
                             expected);
+        writeTiming(env, jTimingOut, timing);
         return nullptr;
     }
 
@@ -153,8 +169,10 @@ Java_eu_kanade_tachiyomi_util_waifu2x_LiteRtNative_nativeProcess(JNIEnv *env, jo
     int out_w = 0;
     int out_h = 0;
     std::string error;
-    if (!litert_backend::process(
-            input.data(), width, height, &output, &out_w, &out_h, &error)) {
+    const bool ok = litert_backend::process(
+        input.data(), width, height, &output, &out_w, &out_h, &error, &timing);
+    writeTiming(env, jTimingOut, timing);
+    if (!ok) {
         __android_log_print(ANDROID_LOG_WARN, kTag, "nativeProcess failed: %s", error.c_str());
         return nullptr;
     }
@@ -248,18 +266,29 @@ jobject createBitmapFromRgba(JNIEnv *env, const std::vector<uint8_t> &rgba, int 
  */
 extern "C" JNIEXPORT jobject JNICALL
 Java_eu_kanade_tachiyomi_util_waifu2x_LiteRtNative_nativeProcessBitmap(JNIEnv *env, jobject,
-                                                                      jobject bitmap) {
-    if (bitmap == nullptr) return nullptr;
+                                                                      jobject bitmap,
+                                                                      jlongArray jTimingOut) {
+    litert_backend::Timing timing{};
+    if (bitmap == nullptr) {
+        writeTiming(env, jTimingOut, timing);
+        return nullptr;
+    }
     std::vector<uint8_t> input;
     int width = 0;
     int height = 0;
-    if (!readBitmapRgba(env, bitmap, &input, &width, &height)) return nullptr;
+    if (!readBitmapRgba(env, bitmap, &input, &width, &height)) {
+        writeTiming(env, jTimingOut, timing);
+        return nullptr;
+    }
 
     std::vector<uint8_t> output;
     int out_w = 0;
     int out_h = 0;
     std::string error;
-    if (!litert_backend::process(input.data(), width, height, &output, &out_w, &out_h, &error)) {
+    const bool ok = litert_backend::process(
+        input.data(), width, height, &output, &out_w, &out_h, &error, &timing);
+    writeTiming(env, jTimingOut, timing);
+    if (!ok) {
         __android_log_print(ANDROID_LOG_WARN, kTag, "processBitmap failed: %s", error.c_str());
         return nullptr;
     }

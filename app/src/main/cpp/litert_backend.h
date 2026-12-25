@@ -61,15 +61,17 @@ void clear_abort();
 /** 0~100 的整页进度（供 Kotlin 侧轮询）。 */
 int progress();
 
-/** 最近一次 [process] 的耗时拆分。 */
+/** 最近一次 [process] 的耗时拆分（无锁原子快照，只供自检读取；生产路径用 [process] 的 out_timing）。 */
 Timing last_timing();
 
 /**
  * 整页放大：输入 RGBA_8888（`width*height*4`），输出同样格式、尺寸为 `width*scale × height*scale`。
  * 失败返回 false 并写 [error]；被 abort 打断同样返回 false（error 为 "aborted"）。
+ * 非空 [out_timing] 每次都写入**本次调用**的耗时拆分（失败/中止时两字段均为 -1）——
+ * 不再靠共享的 [last_timing] 事后读取（并发时会被后一页覆盖，且读锁本身会阻塞结果交付）。
  */
 bool process(const uint8_t *rgba, int width, int height, std::vector<uint8_t> *out, int *out_width,
-             int *out_height, std::string *error);
+             int *out_height, std::string *error, Timing *out_timing = nullptr);
 
 void shutdown();
 
