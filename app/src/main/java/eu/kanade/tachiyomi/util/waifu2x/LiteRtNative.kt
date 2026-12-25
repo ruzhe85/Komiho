@@ -115,14 +115,20 @@ internal object LiteRtNative {
      *  - MT6995（天玑 9600 Pro，NPU 1090）：不在任何 LiteRT/NeuroPilot 官方支持列表或插件 SoC 表里；
      *    实测编译时厂商 `libmvpu_runtime_31.so` 的编译线程直接 `std::out_of_range (map::at)` → SIGABRT，
      *    应用无法捕获，必须在进入 native 之前拦住。
-     *  - MT6993（天玑 9500，NPU 990）：虽在官方列表里，但目前实测反馈不可靠，先随新架构一起屏蔽。
      *
-     * 其余 MTK SoC 保持原有路径（7/8 系及 9400 等旧架构已实测可用，含 MT6881/MT6891 等不在
-     * 官方 AOT SoC 表里、但 JIT 实际能正常编译运行的型号 —— 所以这里用黑名单而不是白名单）。
+     * 其余 MTK SoC 保持原有路径，包括官方列表里的 MT6993（天玑 9500，NPU 990；Google LiteRT 文档
+     * 里把 9500 写成 MT6990，是笔误，源码与插件 SoC 表都是 mt6993）—— 9500 属于官方支持平台，
+     * 放开用于试适配验证。官方 LiteRT 的兼容检查把 MT6993 绑定在 Android 16（API 36）及以上，
+     * 低版本系统按官方要求不放行（见 [isSupportedSoc]）。
+     * （含 MT6881/MT6891 等不在官方 AOT SoC 表里、但 JIT 实际能正常编译运行的型号 ——
+     * 所以这里用黑名单而不是白名单。）
      */
-    private val blockedMtkSocs = setOf("MT6993", "MT6995")
+    private val blockedMtkSocs = setOf("MT6995")
 
     private val mtkSocRegex = Regex("MT\\d{4}")
+
+    /** Google LiteRT 文档把天玑 9500 写成 MT6990（笔误），源码/插件统一用 MT6993。 */
+    private fun canonicalSoc(raw: String): String = if (raw == "MT6990") "MT6993" else raw
 
     /** 规范化的 SoC 型号（如 `MT6991`）；取不到时返回空串。 */
     fun socModel(): String {
@@ -131,7 +137,7 @@ internal object LiteRtNative {
         parts += Build.HARDWARE
         parts += Build.BOARD
         val raw = parts.joinToString(" ").uppercase()
-        return mtkSocRegex.find(raw)?.value.orEmpty()
+        return canonicalSoc(mtkSocRegex.find(raw)?.value.orEmpty())
     }
 
     /** 是否属于这套 LiteRT 运行时能可靠工作的 MTK 平台（排除新架构黑名单）。 */
@@ -139,12 +145,17 @@ internal object LiteRtNative {
         if (!isMtkDevice()) return false
         val soc = socModel()
         // 取不到 SoC 型号时沿用旧行为（宁可让 native 的全量委托校验兜底，也不误伤老机型）。
-        return soc.isEmpty() || soc !in blockedMtkSocs
+        if (soc.isEmpty()) return true
+        if (soc in blockedMtkSocs) return false
+        // Google LiteRT 的兼容检查器对 MT6993（天玑 9500）要求 Android 16 / API 36 及以上；
+        // 旧系统上缺少对应的 NeuroPilot 运行时，按官方要求不放行。
+        if (soc == "MT6993" && Build.VERSION.SDK_INT < 36) return false
+        return true
     }
 
     fun socDescription(): String = socModel().ifEmpty { "unknown" }
 
-    /** 设备是否被明确列为新架构黑名单（9500/9600 等），用于 UI 隐藏与日志说明。 */
+    /** 设备是否被明确列为新架构黑名单（9600 Pro MT6995），用于 UI 隐藏与日志说明。 */
     fun isBlockedNewArchSoc(): Boolean = isMtkDevice() && socModel() in blockedMtkSocs
 
     /**

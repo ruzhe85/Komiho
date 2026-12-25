@@ -1141,7 +1141,8 @@ object Waifu2x {
         val workDir = File(context.noBackupFilesDir, "mediatek-npu/${model.id}").apply { mkdirs() }
         eu.kanade.tachiyomi.diagnostic.DiagLog.d(
             TAG_ENGINE,
-            "litert init begin model=${model.id} model=$modelFile",
+            "litert init begin model=${model.id} model=$modelFile " +
+                "soc=${LiteRtNative.socDescription()} api=${android.os.Build.VERSION.SDK_INT}",
         )
         // Komiho (2026-12-25): LiteRtCreateCompiledModel has no compile-time timeout/cancel API
         // (a bad graph can hang NeuroPilot indefinitely on some firmware). Run the blocking
@@ -1486,8 +1487,9 @@ object Waifu2x {
         UpscaleModelSpec.Backend.QNN_HTP -> isCdspAvailable && isQnnRuntimeAvailable
         // Komiho (2026-10-27): MTK 走 LiteRT+NeuroPilot —— 先按平台代际白名单判断（不触发 dlopen），
         // 再确认 litert-jni 随包可加载。真正的能力判定在 native 的全量委托校验。
-        // Komiho (2026-12-25): 新架构黑名单（9500 MT6993 / 9600 Pro MT6995）：当前不可靠
-        // （9600 Pro 在厂商 runtime 里直接 SIGABRT），在列表层隐藏比崩溃回退更安全。
+        // Komiho (2026-12-25): 新架构黑名单（仅 9600 Pro MT6995）：9600 Pro 不在官方支持列表里
+        // 且会在厂商 runtime 里直接 SIGABRT，在列表层隐藏比崩溃回退更安全；9500（MT6993）
+        // 属于 LiteRT 官方支持平台，已放开用于测试验证。
         UpscaleModelSpec.Backend.LITERT_NPU ->
             LiteRtNative.isSupportedSoc() && LiteRtNative.isLoaded
     }
