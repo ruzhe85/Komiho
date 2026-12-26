@@ -959,6 +959,17 @@ object Waifu2x {
     private fun ensureEngine(context: Context): Boolean = synchronized(this) {
         val model = requestedModel
         if (isInitialized && activeModel == model) return true
+        // Komiho (2026-12-26): 本进程已确认该 LiteRT 模型不可用（编译超时/失败）时，直接复用
+        // 已加载的 Vulkan Default 引擎，不再走失败分支重建 ncnn。否则 MihonSyEnhancer 每次
+        // process 都会 setModel(SPAN)，这里会反复 fallback→nativeInitW2xEx，与并行推理抢引擎锁
+        // （issue #4 第三轮日志：page1 预取因此 3ms 被打断成 skip，当前页回退表现成「不立即生效」）。
+        if (model.backend == UpscaleModelSpec.Backend.LITERT_NPU &&
+            isInitialized && activeModel?.id == AiUpscaleModel.Default.id &&
+            (liteRtHung || liteRtFailureReason(context, model.id) != null)
+        ) {
+            requestedModel = AiUpscaleModel.Default
+            return true
+        }
         eu.kanade.tachiyomi.diagnostic.DiagLog.d(
             TAG_ENGINE,
             "engine init begin model=${model.id} backend=${model.backend}",
@@ -990,6 +1001,8 @@ object Waifu2x {
             }
             requestedModel = AiUpscaleModel.Default
             onQnnFallback?.invoke(model)
+            // 已有一个可用的 Vulkan Default 引擎时不要重建（重建会拆掉正在被并行预取使用的引擎）。
+            if (isInitialized && activeModel?.id == AiUpscaleModel.Default.id) return true
             return ensureEngineLocked(context, AiUpscaleModel.Default)
         }
 
@@ -1013,6 +1026,8 @@ object Waifu2x {
             }
             requestedModel = AiUpscaleModel.Default
             onQnnFallback?.invoke(model)
+            // 同上：复用已加载的 Vulkan Default，避免每页重试/重建引发并发打断。
+            if (isInitialized && activeModel?.id == AiUpscaleModel.Default.id) return true
             return ensureEngineLocked(context, AiUpscaleModel.Default)
         }
         return ensureEngineLocked(context, model)
