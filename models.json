@@ -69,7 +69,55 @@
       "stem": "w2xex-photo-small-x2",
       "scale": 2,
       "padding": 10,
-      "label": "W2xEX Photo Small (MTK)"
+      "label": "W2xEX Photo Small (MTK)",
+      "group": "W2xEX"
+    },
+    {
+      "id": "mtk-w2xex-omni-smallv2-x2",
+      "stem": "w2xex-omni-smallv2-x2",
+      "scale": 2,
+      "padding": 18,
+      "label": "W2xEX Omni Small (MTK)",
+      "group": "W2xEX"
+    },
+    {
+      "id": "mtk-w2xex-omni-turbo-v15-x2",
+      "stem": "w2xex-omni-turbo-v15-x2",
+      "scale": 2,
+      "padding": 10,
+      "label": "W2xEX Omni Turbo (MTK)",
+      "group": "W2xEX"
+    },
+    {
+      "id": "mtk-universal-fast-v2",
+      "stem": "universal-fast-v2",
+      "scale": 2,
+      "padding": 18,
+      "label": "W2xEX Universal Fast (MTK)",
+      "group": "W2xEX"
+    },
+    {
+      "id": "mtk-realesrgan-general-x4v3-x2",
+      "stem": "realesrgan-general-x4v3-x2",
+      "scale": 2,
+      "padding": 35,
+      "label": "Real-ESRGAN (MTK)"
+    },
+    {
+      "id": "mtk-realcugan-pro-x2-denoise3x",
+      "stem": "realcugan-pro-x2-denoise3x",
+      "scale": 2,
+      "padding": 20,
+      "label": "Real-CUGAN Pro Denoise3x (MTK)",
+      "group": "Real-CUGAN"
+    },
+    {
+      "id": "mtk-realcugan-se-x2-denoise3x",
+      "stem": "realcugan-se-x2-denoise3x",
+      "scale": 2,
+      "padding": 20,
+      "label": "Real-CUGAN SE Denoise3x (MTK)",
+      "group": "Real-CUGAN"
     }
   ]
 }
