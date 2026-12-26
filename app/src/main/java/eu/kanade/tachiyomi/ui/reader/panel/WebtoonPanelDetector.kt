@@ -282,6 +282,11 @@ object WebtoonPanelDetector {
             }
             scanY = if (end > scanY) end else scanY + 1
         }
+        // 页首/页尾的整行均匀渐变（如白底过渡到黑底的页边）同属页边留白，只用于裁掉页边；
+        // 分镜内部的渐变画面仍按内容保留，避免被逐行判成空白而切碎分镜。
+        for (y in 0 until height) {
+            if (uniformRows[y]) edgeBlankRows[y] = true
+        }
         // 带竖直边框的框内行（文字框/对话框/面板内部）不能被当成空白间隔切开，
         // 否则大字留白会把框内文字切碎并丢掉上下框线。
         for (y in 0 until height) {
@@ -305,7 +310,7 @@ object WebtoonPanelDetector {
             MIN_GAP_PX,
             edgeBlankRows,
             horizontalBorderRows,
-        ).withCaptionMerged(bitmap, row, width, height, horizontalBorderRows)
+        ).withCaptionMerged(bitmap, row, width, height, horizontalBorderRows, blankRows)
     }
 
     /**
@@ -318,6 +323,7 @@ object WebtoonPanelDetector {
         width: Int,
         height: Int,
         horizontalBorderRows: BooleanArray,
+        blankRows: BooleanArray,
     ): PageProfile {
         if (segments.isEmpty()) return this
         // 各段的像素范围，用来避免把文字块扩展到相邻分镜的边框上。
@@ -338,8 +344,18 @@ object WebtoonPanelDetector {
             var scanned = 0
             while (y >= 0 && scanned <= CAPTION_MAX_GAP_PX) {
                 if (isInsideOtherSegment(y, bounds, index)) break
-                if (horizontalBorderRows[y]) {
-                    while (y > 0 && horizontalBorderRows[y - 1] && !isInsideOtherSegment(y - 1, bounds, index)) y--
+                // 已经贴到上一段分镜边界，再往上就是别的分镜：不能把它的底边/框线收进来，
+                // 否则会跨过空白间隔吞进上一格的内容。
+                if (isInsideOtherSegment(y - 1, bounds, index)) break
+                if (horizontalBorderRows[y] && !blankRows[y]) {
+                    while (
+                        y > 0 &&
+                        horizontalBorderRows[y - 1] &&
+                        !blankRows[y - 1] &&
+                        !isInsideOtherSegment(y - 1, bounds, index)
+                    ) {
+                        y--
+                    }
                     topPx = y
                     break
                 }
@@ -350,8 +366,16 @@ object WebtoonPanelDetector {
             scanned = 0
             while (y < height && scanned <= CAPTION_MAX_GAP_PX) {
                 if (isInsideOtherSegment(y, bounds, index)) break
-                if (horizontalBorderRows[y]) {
-                    while (y < height && horizontalBorderRows[y] && !isInsideOtherSegment(y, bounds, index)) y++
+                if (isInsideOtherSegment(y + 1, bounds, index)) break
+                if (horizontalBorderRows[y] && !blankRows[y]) {
+                    while (
+                        y < height &&
+                        horizontalBorderRows[y] &&
+                        !blankRows[y] &&
+                        !isInsideOtherSegment(y, bounds, index)
+                    ) {
+                        y++
+                    }
                     bottomPx = y
                     break
                 }

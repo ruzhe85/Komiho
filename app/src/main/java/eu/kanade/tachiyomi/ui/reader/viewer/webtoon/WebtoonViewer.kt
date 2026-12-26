@@ -323,6 +323,7 @@ class WebtoonViewer(
         }
 
         config.imagePropertyChangedListener = {
+            panelOverlay.sidePaddingFraction = config.sidePadding / 100f
             config.onImagePropertyChanged()
         }
         config.bindRefreshAdapter { refreshAdapter() }
@@ -372,6 +373,7 @@ class WebtoonViewer(
                 }
             }
         }
+        panelOverlay.sidePaddingFraction = readerPreferences.webtoonSidePadding.get() / 100f
         panelOverlay.onTap = { x, y -> handlePanelOverlayTap(x, y) }
         panelOverlay.onHorizontalSwipe = { forward ->
             if (forward) nextWebtoonPanel() else prevWebtoonPanel()

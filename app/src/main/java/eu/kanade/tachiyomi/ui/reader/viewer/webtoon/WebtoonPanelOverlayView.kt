@@ -133,6 +133,17 @@ internal class WebtoonPanelOverlayView(context: Context) : View(context) {
     var onHorizontalSwipe: ((forward: Boolean) -> Unit)? = null
     var onTransitionFinished: (() -> Unit)? = null
 
+    /** 条漫「侧边留白」比例（0..0.25）；分镜舞台按同样的左右留白绘制内容。 */
+    var sidePaddingFraction: Float = 0f
+        set(value) {
+            val clamped = value.coerceIn(0f, 0.45f)
+            if (field == clamped) return
+            field = clamped
+            contentHeightValue = computeContentHeight()
+            scrollY = scrollY.coerceIn(0f, maxScroll())
+            invalidate()
+        }
+
     init {
         visibility = GONE
         isClickable = true
@@ -338,16 +349,16 @@ internal class WebtoonPanelOverlayView(context: Context) : View(context) {
                         -width * (1f - fraction)
                     }
                     if (transitionDirection > 0) {
-                        val edgeX = newOffsetX
-                        if (edgeX > 0f) {
+                        val edgeX = stageLeft() + newOffsetX
+                        if (newOffsetX > 0f) {
                             val save = canvas.save()
                             canvas.translate(edgeX - coverShadowRadius, 0f)
                             canvas.drawRect(0f, 0f, coverShadowRadius, height.toFloat(), coverShadowLeft)
                             canvas.restoreToCount(save)
                         }
                     } else {
-                        val edgeX = width + newOffsetX
-                        if (edgeX < width) {
+                        val edgeX = stageLeft() + stageWidth() + newOffsetX
+                        if (newOffsetX < 0f) {
                             val save = canvas.save()
                             canvas.translate(edgeX, 0f)
                             canvas.drawRect(0f, 0f, coverShadowRadius, height.toFloat(), coverShadowRight)
@@ -408,6 +419,10 @@ internal class WebtoonPanelOverlayView(context: Context) : View(context) {
     private fun panelBaseStart(totalHeight: Float): Float =
         if (totalHeight < height) (height - totalHeight) / 2f else 0f
 
+    private fun stageLeft(): Float = width * sidePaddingFraction
+
+    private fun stageWidth(): Float = (width - 2f * stageLeft()).coerceAtLeast(1f)
+
     private fun drawPanelSlices(
         canvas: Canvas,
         panelSlices: List<WebtoonPanelRenderSlice>,
@@ -428,15 +443,16 @@ internal class WebtoonPanelOverlayView(context: Context) : View(context) {
                 slice.src.bottom.toInt().coerceIn(1, bitmap.height),
             )
             if (srcRect.width() <= 0 || srcRect.height() <= 0) continue
-            val scale = width.toFloat() / srcRect.width()
+            val scale = stageWidth() / srcRect.width()
             val destHeight = srcRect.height() * scale
             // 相邻切片边界在硬件缩放取整后可能漏出不到 1px 的黑底，形成灰色细缝；
             // 非末尾切片向下多画一点，由下一块切片覆盖，彻底消除接缝。
             val overlap = if (index == panelSlices.lastIndex) 0f else PANEL_SLICE_OVERLAP_PX
+            val left = stageLeft() + offsetX
             destRect.set(
-                offsetX,
+                left,
                 y,
-                width.toFloat() + offsetX,
+                left + stageWidth(),
                 y + destHeight + overlap,
             )
             canvas.drawBitmap(bitmap, srcRect, destRect, bitmapPaint)
@@ -556,7 +572,7 @@ internal class WebtoonPanelOverlayView(context: Context) : View(context) {
             val srcHeight = slice.src.bottom.toInt().coerceIn(1, bitmap.height) -
                 slice.src.top.toInt().coerceIn(0, bitmap.height - 1)
             if (srcWidth <= 0 || srcHeight <= 0) continue
-            total += srcHeight * (width.toFloat() / srcWidth)
+            total += srcHeight * (stageWidth() / srcWidth)
         }
         return total
     }
