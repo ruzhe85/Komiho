@@ -92,6 +92,8 @@ jobs:
                   sys.exit(f"::error::incomplete registry entry for {stem}: {m}")
               e = {"id": m["id"], "stem": stem, "scale": m.get("scale", 2),
                    "padding": m["padding"], "label": m["label"]}
+              if m.get("group"):
+                  e["group"] = m["group"]
               e.update(extra)
               return e
 
