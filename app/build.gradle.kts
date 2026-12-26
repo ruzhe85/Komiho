@@ -206,8 +206,9 @@ android {
             // Cost: on-device storage for the QNN libraries. Trims since 2026-09-18/19:
             // libQnnModelDlc.so and the 79 MB libQnnHtpPrepare.so were both dropped
             // (neither is reached on the contextCreateFromBinary path), leaving
-            // libQnnHtp + libQnnSystem + five Skel/stub pairs, now taken from
-            // qnn-runtime 2.50.0. The APK download size is barely affected because
+            // libQnnHtp + libQnnSystem + five Skel/stub pairs (v69..v81), now taken from
+            // qnn-runtime 2.50.0; V85 (8 Elite Gen 6 / Extreme Gen 6) needs QAIRT >= 2.51
+            // and its Skel/stub pair is not shipped yet. The APK download size is barely affected because
             // these .so files compress well.
             useLegacyPackaging = true
             keepDebugSymbols += listOf(

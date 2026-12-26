@@ -76,6 +76,7 @@
         <package android:name="cn.ruzhe.komiho.model.v75" />
         <package android:name="cn.ruzhe.komiho.model.v79" />
         <package android:name="cn.ruzhe.komiho.model.v81" />
+        <package android:name="cn.ruzhe.komiho.model.v85" />
     </queries>
 
     <!-- SY: 关闭 predictive back（enableOnBackInvokedCallback=false）—— 系统跨 Activity 预览动画

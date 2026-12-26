@@ -124,7 +124,7 @@ jobs:
             #     QnnModel_composeGraphs entry point; qnn_backend.cpp treats its
             #     absence as non-fatal LOGW, and contextCreateFromBinary never reaches DLC.
             #     Saved ~3.3 MB. Re-add if a device fails NPU init on it.)
-            #   * libQnnHtpV{69,73,75,79,81}Skel.so — the DSP-side HTP kernels. The
+            #   * libQnnHtpV{69,73,75,79,81,85}Skel.so — the DSP-side HTP kernels. The
             #     HTP backend picks one at runtime through ADSP_LIBRARY_PATH; we do not
             #     choose the arch from Kotlin, so *every* arch must be present.
             #     2026-09-19: these now come from qnn-runtime **2.50.0** (upgraded from
@@ -132,7 +132,9 @@ jobs:
             #     2.49.40 — satisfies QNN's "runtime >= context compile version" rule.
             #     The earlier "match the reference build (app.mihon 1.3.9)" baseline no
             #     longer applies; sizes differ from the upstream APK by design.
-            #   * libQnnHtpV{69,73,75,79,81}Stub.so — the matching host-side stubs.
+            #     V85 (SM8950/SM8975, 8 Elite Gen 6 / Extreme Gen 6) requires QAIRT >= 2.51
+            #     runtime libs; the check below enforces V85 once its Skel is added to jniLibs.
+            #   * libQnnHtpV{69,73,75,79,81,85}Stub.so — the matching host-side stubs.
             #
             # History, because this comment has been wrong twice (2026-09-18):
             # libQnnModelDlc.so was added as "the fix" for the on-device
@@ -148,12 +150,17 @@ jobs:
             # loaded via libQnnHtp.so's internal PrepareLibLoader, which our
             # contextCreateFromBinary path never reaches; dropping it saved ~79 MB with no
             # change to the NPU success path.)
+            v85_need=""
+            if [ -f app/src/main/jniLibs/arm64-v8a/libQnnHtpV85Skel.so ]; then
+              v85_need="libQnnHtpV85Skel.so libQnnHtpV85Stub.so"
+            fi
             for need in libQnnHtp.so libQnnSystem.so \
                         libQnnHtpV69Skel.so libQnnHtpV69Stub.so \
                         libQnnHtpV73Skel.so libQnnHtpV73Stub.so \
                         libQnnHtpV75Skel.so libQnnHtpV75Stub.so \
                         libQnnHtpV79Skel.so libQnnHtpV79Stub.so \
-                        libQnnHtpV81Skel.so libQnnHtpV81Stub.so; do
+                        libQnnHtpV81Skel.so libQnnHtpV81Stub.so \
+                        $v85_need; do
               if ! unzip -l "$apk" | grep -q "$need"; then
                 echo "::error::$apk is missing $need"
                 exit 1

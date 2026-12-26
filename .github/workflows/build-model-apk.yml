@@ -6,7 +6,7 @@ name: Build model package APK
 #
 # Data layout (branch `model-sources`, organised **by SoC** — that is how the compile
 # pipeline emits them):
-#   v<arch>/<stem>.v<arch>.bin    one directory per HTP generation (v69/v73/v75/v79/v81)
+#   v<arch>/<stem>.v<arch>.bin    one directory per HTP generation (v69/v73/v75/v79/v81/v85)
 #   models.json                   global model registry (protocol v1: id/stem/scale/
 #                                 padding/label — padding is derived from the ONNX by
 #                                 the packaging pipeline, never hand-edited)
@@ -25,7 +25,7 @@ name: Build model package APK
   workflow_dispatch:
     inputs:
       soc:
-        description: 'Package target: v69 / v73 / v75 / v79 / v81 (QNN) or mediatek (LiteRT tflite, one package for all Dimensity)'
+        description: 'Package target: v69 / v73 / v75 / v79 / v81 / v85 (QNN) or mediatek (LiteRT tflite, one package for all Dimensity)'
         required: true
         type: string
       model_version_name:
@@ -59,11 +59,11 @@ jobs:
           SOC: ${{ inputs.soc }}
         run: |
           case "$SOC" in
-            v69|v73|v75|v79|v81) ;;
+            v69|v73|v75|v79|v81|v85) ;;
             # Komiho (2026-10-27): MTK 走 LiteRT —— 模型是通用 .tflite，由设备端编译，
             # 所以一个包通吃所有 Dimensity，不分 HTP 代。
             mediatek) ;;
-            *) echo "::error::soc must be one of v69/v73/v75/v79/v81/mediatek, got '$SOC'"; exit 1 ;;
+            *) echo "::error::soc must be one of v69/v73/v75/v79/v81/v85/mediatek, got '$SOC'"; exit 1 ;;
           esac
           [ -d "model-sources/$SOC" ] || { echo "::error::missing model-sources/$SOC"; exit 1; }
           [ -f "model-sources/models.json" ] || { echo "::error::missing model-sources/models.json"; exit 1; }
