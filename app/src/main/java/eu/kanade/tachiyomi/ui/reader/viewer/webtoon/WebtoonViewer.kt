@@ -1532,12 +1532,18 @@ class WebtoonViewer(
         val h = panelOverlay.height.coerceAtLeast(1)
         when (config.navigator.getAction(PointF(x / w, y / h))) {
             NavigationRegion.MENU -> activity.toggleMenu()
-            NavigationRegion.NEXT, NavigationRegion.RIGHT -> {
-                if (!scrollCurrentPanel(down = true)) nextWebtoonPanel()
-            }
-            NavigationRegion.PREV, NavigationRegion.LEFT -> {
-                if (!scrollCurrentPanel(down = false)) prevWebtoonPanel()
-            }
+            NavigationRegion.NEXT, NavigationRegion.RIGHT -> stepPanelOrScroll(down = true)
+            NavigationRegion.PREV, NavigationRegion.LEFT -> stepPanelOrScroll(down = false)
+        }
+    }
+
+    /**
+     * 分镜模式下的统一步进：长分镜先滚动一屏，滚到底/顶后再切下一格/上一格；
+     * 过渡页没有可滚动内容，直接切分镜。点击导航区、音量键/方向键、自动翻页共用。
+     */
+    private fun stepPanelOrScroll(down: Boolean) {
+        if (!scrollCurrentPanel(down = down)) {
+            if (down) nextWebtoonPanel() else prevWebtoonPanel()
         }
     }
 
@@ -1934,13 +1940,7 @@ class WebtoonViewer(
      */
     fun autoReadAdvance(interval: Duration) {
         if (panelModeActive) {
-            if (panelTransitionPage != null) {
-                nextWebtoonPanel()
-                return
-            }
-            if (!scrollCurrentPanel(down = true)) {
-                nextWebtoonPanel()
-            }
+            stepPanelOrScroll(down = true)
             return
         }
         if (readerPreferences.smoothAutoScroll.get()) {
@@ -2013,14 +2013,14 @@ class WebtoonViewer(
                 if (!config.volumeKeysEnabled || activity.viewModel.state.value.menuVisible) {
                     return false
                 } else if (isUp) {
-                    if (!config.volumeKeysInverted) scrollDown() else scrollUp()
+                    if (!config.volumeKeysInverted) stepDown() else stepUp()
                 }
             }
             KeyEvent.KEYCODE_VOLUME_UP -> {
                 if (!config.volumeKeysEnabled || activity.viewModel.state.value.menuVisible) {
                     return false
                 } else if (isUp) {
-                    if (!config.volumeKeysInverted) scrollUp() else scrollDown()
+                    if (!config.volumeKeysInverted) stepUp() else stepDown()
                 }
             }
             KeyEvent.KEYCODE_MENU -> if (isUp) activity.toggleMenu()
@@ -2028,15 +2028,24 @@ class WebtoonViewer(
             KeyEvent.KEYCODE_DPAD_LEFT,
             KeyEvent.KEYCODE_DPAD_UP,
             KeyEvent.KEYCODE_PAGE_UP,
-            -> if (isUp) scrollUp()
+            -> if (isUp) stepUp()
 
             KeyEvent.KEYCODE_DPAD_RIGHT,
             KeyEvent.KEYCODE_DPAD_DOWN,
             KeyEvent.KEYCODE_PAGE_DOWN,
-            -> if (isUp) scrollDown()
+            -> if (isUp) stepDown()
             else -> return false
         }
         return true
+    }
+
+    /** 音量键/方向键：分镜模式驱动分镜，普通条漫仍滚底层 recycler。 */
+    private fun stepDown() {
+        if (panelModeActive) stepPanelOrScroll(down = true) else scrollDown()
+    }
+
+    private fun stepUp() {
+        if (panelModeActive) stepPanelOrScroll(down = false) else scrollUp()
     }
 
     /**
