@@ -64,8 +64,6 @@ AnimeVideo suits color comics better, Omni-Mini suits black-and-white comics, an
 GPU tile size affects processing speed; 192 is recommended.
 For the best experience, choose a model that fits your device.
 
-NPU models may show slight color shift — a trade-off for speed and performance, not a bug.
-
 ### 🖥️ Tablet & large screen
 
 Adaptive layouts for phones, tablets and large screens, with navigation that can sit at the bottom, left or right.
