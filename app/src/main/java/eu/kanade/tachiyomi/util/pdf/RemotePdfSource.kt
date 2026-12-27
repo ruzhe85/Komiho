@@ -1,12 +1,15 @@
 package eu.kanade.tachiyomi.util.pdf
 
 import android.content.Context
+import app.mihonsy.komga.data.cloud115.Cloud115Api
+import app.mihonsy.komga.data.cloud115.Cloud115ConnectionStore
 import app.mihonsy.komga.data.remote.CacheLimits
 import app.mihonsy.komga.data.smb.SmbConnectionStore
 import app.mihonsy.komga.data.smb.SmbRandomAccessSource
 import app.mihonsy.komga.data.webdav.WebDavConnectionStore
 import java.io.File
 import java.io.IOException
+import mihon.core.common.archive.Cloud115RandomAccessSource
 import mihon.core.common.archive.RandomAccessSource
 import mihon.core.common.archive.RemoteScheme
 import mihon.core.common.archive.WebDavRandomAccessSource
@@ -19,6 +22,22 @@ import mihon.core.common.archive.WebDavRandomAccessSource
  * PDF 渲染兜底需本地文件，故 PDF 必须整本落到 cache 后再复用本地解析路径。
  */
 internal fun remotePdfSource(remoteUrl: String, context: Context): RandomAccessSource {
+    if (RemoteScheme.isCloud115(remoteUrl)) {
+        val ref = Cloud115ConnectionStore.parseChapterUrl(remoteUrl)
+            ?: throw IOException("115 章节 URL 非法: $remoteUrl")
+        val conn = Cloud115ConnectionStore.match(remoteUrl)
+            ?: throw IOException("115 连接不存在（可能已删除）: $remoteUrl")
+        return Cloud115RandomAccessSource(
+            pickCode = ref.pickCode,
+            fileName = ref.fileName,
+            chapterUrl = remoteUrl,
+            fingerprintHint = null,
+            userAgent = Cloud115Api.USER_AGENT,
+            resolve = { force -> Cloud115Api.downloadBlocking(conn.id, ref.pickCode, force) },
+            fallbackCacheDir = File(context.cacheDir, "cloud115_fallback"),
+            cacheMaxBytes = CacheLimits.maxBytes(context),
+        )
+    }
     return if (RemoteScheme.isSmb(remoteUrl)) {
         val target = SmbConnectionStore.resolve(remoteUrl)
             ?: throw IOException("SMB 连接不存在（可能已删除）: $remoteUrl")

@@ -41,7 +41,7 @@ data class Cloud115Entry(
     val fingerprint: String get() = "$size:${sha1.take(8)}"
 
     companion object {
-        val ARCHIVE_EXTS = setOf("zip", "cbz", "rar", "cbr", "7z", "cb7")
+        val ARCHIVE_EXTS = setOf("zip", "cbz", "rar", "cbr", "7z", "cb7", "tar", "cbt", "epub", "pdf", "mobi", "azw3", "azw")
 
         /** Komiho: 与 WEBDAV/SMB_IMAGE_EXTS 对齐，散图目录的成页判据。 */
         val IMAGE_EXTS = setOf("jpg", "jpeg", "png", "gif", "webp", "bmp", "avif", "heic", "heif")

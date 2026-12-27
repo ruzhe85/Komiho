@@ -9,9 +9,13 @@ import app.mihonsy.komga.data.webdav.WebDavCoverCache
 import eu.kanade.tachiyomi.data.coil.decodeCoverBitmap
 import eu.kanade.tachiyomi.util.lang.compareToCaseInsensitiveNaturalOrder
 import eu.kanade.tachiyomi.util.lang.compareToNaturalPinyin
+import eu.kanade.tachiyomi.util.mobi.MobiExtractor
+import eu.kanade.tachiyomi.util.pdf.PdfRenderFallback
+import tachiyomi.source.local.io.Format
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.FileOutputStream
 import java.security.MessageDigest
 import kotlin.concurrent.thread
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -28,10 +32,11 @@ import tachiyomi.core.common.util.system.logcat
  * Komiho：115 历史/书签/聚合卡封面 —— 打开章节时「顺便」生成首图封面。
  *
  * 与 [WebDavCoverCache] 同思路（Range 拉尾部中央目录 + 首图条目，通常 < 1MB 流量），
- * 覆盖两种形态：
- *  - 压缩包（cbz/zip/rar/7z）：解析归档取首图；
- *  - 散图目录章节（URL 尾斜杠）：列目录取第一张图片的直接链接；
- *  - 不做 PDF/MOBI（暂不支持这两类）。
+ * 覆盖的形态：
+ *  - 压缩包（cbz/zip/rar/7z/tar/cbt/epub）：解析归档取首图；
+ *  - PDF：整本落临时文件，渲染第 0 页；
+ *  - MOBI/AZW3/AZW：整本落临时文件，libmobi 抽封面/首图；
+ *  - 散图目录章节（URL 尾斜杠）：列目录取第一张图片的直接链接。
  *
  * 并发固定串行（1 路、600ms 间隔），不复用 WebDAV 的可调档位 —— 115 的频控比 WebDAV
  * 严格得多，打开目录时若像 WebDAV 那样并发 3~8 路，会与列表请求抢配额直接撞 770004。
@@ -164,11 +169,26 @@ object Cloud115CoverCache {
         // 不进归档解析。与阅读器 Cloud115DirectoryPageLoader 同判据（isImage + 自然序）。
         val dir = Cloud115ConnectionStore.parseDirectoryChapterUrl(chapterUrl)
         if (dir != null) {
-            val first = Cloud115Api.listBlocking(conn.id, dir.dirCid)
-                .entries
+            val entries = Cloud115Api.listBlocking(conn.id, dir.dirCid).entries
+            val first = entries
                 .filter { it.isImage }
                 .sortedWith { a, b -> a.name.compareToNaturalPinyin(b.name) }
-                .firstOrNull() ?: return
+                .firstOrNull()
+            if (first == null) {
+                // 目录内没有散图：回落到目录内第一个归档/书的封面（与 WebDAV/SMB 同口径）。
+                val firstArchive = entries
+                    .filter { it.isArchive }
+                    .sortedWith { a, b -> a.name.compareToCaseInsensitiveNaturalOrder(b.name) }
+                    .firstOrNull() ?: return
+                val archiveUrl = Cloud115ConnectionStore.toChapterUrl(
+                    dir.ownerId,
+                    firstArchive.parentCid.ifBlank { dir.dirCid },
+                    firstArchive.pickCode,
+                    firstArchive.name,
+                )
+                generate(context, archiveUrl, target)
+                return
+            }
             val resolved = Cloud115Api.downloadBlocking(conn.id, first.pickCode)
             val builder = okhttp3.Request.Builder().url(resolved.url)
             resolved.headers.forEach { (k, v) -> builder.header(k, v) }
@@ -186,6 +206,17 @@ object Cloud115CoverCache {
         }
         val ref = Cloud115ConnectionStore.parseChapterUrl(chapterUrl)
             ?: throw IllegalStateException("115 章节 URL 非法: $chapterUrl")
+        // Komiho: PDF 章节封面 —— 整本落临时文件，渲染第 0 页（与 WebDAV/SMB 同口径）。
+        val ext = ref.fileName.substringAfterLast('.', "").lowercase()
+        if (ext == "pdf") {
+            generateFromPdf(context, conn, ref, chapterUrl, target)
+            return
+        }
+        // Komiho: MOBI/AZW3/AZW 章节封面 —— 整本落临时文件，libmobi 抽封面/首图。
+        if (ext in Format.MOBI_EXTENSIONS) {
+            generateFromMobi(context, conn, ref, chapterUrl, target)
+            return
+        }
         // 独立 source（不复用阅读器句柄，避免生命周期竞争）；与阅读器共用 fallback 目录，
         // rar/7z 整本缓存通常可直接命中已有文件。
         Cloud115RandomAccessSource(
@@ -230,6 +261,74 @@ object Cloud115CoverCache {
                 writeCover(bmp, target)
             }
         }
+    }
+
+    /** 整本下载 115 文件到本地临时文件（PDF/MOBI 封面需要完整文件；与 WebDAV/SMB 同口径）。 */
+    private fun downloadWhole(
+        context: Context,
+        conn: Cloud115Connection,
+        ref: Cloud115ConnectionStore.ChapterRef,
+        chapterUrl: String,
+        out: File,
+    ): Boolean = runCatching {
+        if (!out.exists() || out.length() == 0L) {
+            Cloud115RandomAccessSource(
+                pickCode = ref.pickCode,
+                fileName = ref.fileName,
+                chapterUrl = chapterUrl,
+                fingerprintHint = null,
+                userAgent = Cloud115Api.USER_AGENT,
+                resolve = { force -> Cloud115Api.downloadBlocking(conn.id, ref.pickCode, force) },
+                fallbackCacheDir = File(context.cacheDir, "cloud115_fallback"),
+                cacheMaxBytes = CacheLimits.maxBytes(context),
+            ).use { s ->
+                val len = s.size
+                FileOutputStream(out).use { fos ->
+                    var offset = 0L
+                    while (offset < len) {
+                        val buf = s.read(offset, minOf(1 shl 20, (len - offset).toInt()))
+                        if (buf.isEmpty()) break
+                        fos.write(buf)
+                        offset += buf.size
+                    }
+                }
+            }
+        }
+        out.exists() && out.length() > 0L
+    }.getOrDefault(false)
+
+    /** PDF 章节封面：整本落临时文件，渲染第 0 页。 */
+    private fun generateFromPdf(
+        context: Context,
+        conn: Cloud115Connection,
+        ref: Cloud115ConnectionStore.ChapterRef,
+        chapterUrl: String,
+        target: File,
+    ) {
+        val dir = File(context.cacheDir, "komiho_cloud115_pdf_cover").apply { mkdirs() }
+        val tmp = File(dir, sha256(chapterUrl) + ".pdf")
+        if (!downloadWhole(context, conn, ref, chapterUrl, tmp)) return
+        val bmp = PdfRenderFallback.renderPageBitmap(tmp.absolutePath, 0, MAX_PX) ?: return
+        writeCover(bmp, target)
+    }
+
+    /** MOBI/AZW3/AZW 章节封面：整本落临时文件，libmobi 抽封面/首图。 */
+    private fun generateFromMobi(
+        context: Context,
+        conn: Cloud115Connection,
+        ref: Cloud115ConnectionStore.ChapterRef,
+        chapterUrl: String,
+        target: File,
+    ) {
+        val dir = File(context.cacheDir, "komiho_cloud115_mobi_cover").apply { mkdirs() }
+        val tmp = File(dir, sha256(chapterUrl) + ".mobi")
+        if (!downloadWhole(context, conn, ref, chapterUrl, tmp)) return
+        val book = runCatching {
+            MobiExtractor.extractImages(tmp, File(dir, "pages_" + sha256(chapterUrl)))
+        }.getOrNull() ?: return
+        val img = book.coverFile ?: book.imageFiles.firstOrNull() ?: return
+        val bmp = decodeCoverBitmap("cloud115 mobi cover", MAX_PX) { ByteArrayInputStream(img.readBytes()) } ?: return
+        writeCover(bmp, target)
     }
 
     private fun writeCover(bmp: Bitmap, target: File) {

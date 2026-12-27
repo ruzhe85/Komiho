@@ -172,6 +172,8 @@ class ChapterLoader(
                         // SY --> Komiho Phase7: 打开远程 PDF 时顺便生成历史/书签封面（SMB/WebDAV 各自缓存）。
                         if (RemoteScheme.isSmb(format.remoteUrl)) {
                             SmbCoverCache.generateAsync(context, format.remoteUrl)
+                        } else if (RemoteScheme.isCloud115(format.remoteUrl)) {
+                            Cloud115CoverCache.generateAsync(context, format.remoteUrl)
                         } else {
                             WebDavCoverCache.generateAsync(context, format.remoteUrl)
                         }
@@ -183,6 +185,8 @@ class ChapterLoader(
                     is Format.RemoteMobi -> {
                         if (RemoteScheme.isSmb(format.remoteUrl)) {
                             SmbCoverCache.generateAsync(context, format.remoteUrl)
+                        } else if (RemoteScheme.isCloud115(format.remoteUrl)) {
+                            Cloud115CoverCache.generateAsync(context, format.remoteUrl)
                         } else {
                             WebDavCoverCache.generateAsync(context, format.remoteUrl)
                         }
