@@ -1128,8 +1128,8 @@ object Waifu2x {
      * 用户看到的是「选了 NPU 模型后彻底卡死」，日志里也只剩重复的失败刷屏。见 [liteRtFailureKey]。
      */
     private fun initLiteRtEngine(context: Context, model: UpscaleModelSpec): Boolean {
-        // 即使设置里残留了 MTK 模型 id，也不能在新架构 SoC 上尝试编译 ——
-        // MT6995（9600 Pro）会在厂商 libmvpu_runtime_31.so 的编译线程里直接 SIGABRT。
+        // 即使设置里残留了 MTK 模型 id，也不能在被屏蔽的 SoC 上尝试编译 ——
+        // MT6995（9600 / 9600 Pro）会在厂商 libmvpu_runtime_31.so 的编译线程里直接 SIGABRT。
         if (!LiteRtNative.isSupportedSoc()) {
             eu.kanade.tachiyomi.diagnostic.DiagLog.w(
                 TAG_ENGINE,
