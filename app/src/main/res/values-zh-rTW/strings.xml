@@ -161,7 +161,7 @@
     <string name="about">關於 Komiho</string>
     <string name="about_version">版本 %1$s</string>
     <string name="about_changelog">更新日誌</string>
-    <string name="about_source_code">原始碼</string>
+    <string name="about_source_code">專案主頁</string>
     <string name="about_feedback">問題建議回饋</string>
     <string name="feedback_dialog_title">選擇回饋管道</string>
     <string name="feedback_github">GitHub Issue</string>

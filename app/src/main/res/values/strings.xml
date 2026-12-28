@@ -175,7 +175,7 @@
     <string name="about_version">版本 %1$s</string>
     <string name="about_check_update">检查更新</string>
     <string name="about_changelog">更新日志</string>
-    <string name="about_source_code">源代码</string>
+    <string name="about_source_code">项目主页</string>
     <string name="about_feedback">问题建议反馈</string>
     <string name="feedback_dialog_title">选择反馈渠道</string>
     <string name="feedback_github">GitHub Issue</string>

@@ -5,6 +5,27 @@
   新增版本時三份都要同步。
 -->
 <changelog bulletedList="true">
+    <changelogversion versionName="2.0.0" changeDate="December 28, 2026">
+        <changelogtext>[b]Komiho 2.0.0[/b]</changelogtext>
+        <changelogtext>[b]重做 MTK NPU 影像增強，感謝 Github@AngusHong 的測試回饋，需更新[MTK 模型包](https://github.com/ruzhe85/Komiho/releases/download/qnn-model/komiho-model-mediatek.apk)[/b]</changelogtext>
+        <changelogtext>[b]新增[/b] 頁漫分鏡閱讀：自動辨識分鏡，實現經典布卡漫畫式逐格閱讀</changelogtext>
+        <changelogtext>[b]新增[/b] 條漫分鏡閱讀：自動辨識分鏡，條漫變頁漫，大幅提升條漫閱讀體驗</changelogtext>
+        <changelogtext>[b]新增[/b] 壓縮檔內多資料夾現在支援跳轉</changelogtext>
+        <changelogtext>[b]優化[/b] 閱讀器狀態列，現在可顯示影像增強狀態與分鏡進度</changelogtext>
+        <changelogtext>[b]優化[/b] 115 支援散圖閱讀、EPUB/PDF/MOBI、自動續卷與列表封面，與其他來源一致</changelogtext>
+        <changelogtext>[b]優化[/b] NPU 增強現在支援高通 Snapdragon 8EE6/8E6 [V85模型包](https://github.com/ruzhe85/Komiho/releases/download/qnn-model/komiho-model-v85.apk)</changelogtext>
+        <changelogtext>[b]Windows 即時超分漫畫閱讀軟體 [NeeView+](https://github.com/ruzhe85/NeeView-Plus/releases) 已經發布，4K 螢幕看漫畫不燒心[/b]</changelogtext>
+        <changelogtext>[b]MTK 機型支援情況[/b] 天璣 7 系（7300/7500 等）、8 系（8300 等）、9 系（9000/9200/9300/9400）及新 NPU 9500 已測試可用；9600/9600 Pro 暫不支援。首次使用需編譯，取決於廠商韌體中的 NeuroPilot 與 NPU 驅動，失敗會回落到 GPU 模式</changelogtext>
+    </changelogversion>
+    <changelogversion versionName="1.9.0" changeDate="December 1, 2026">
+        <changelogtext>[b]Komiho 1.9.0[/b]</changelogtext>
+        <changelogtext>[b]新增[/b] 115 網盤來源（OpenAPI 直連），支援瀏覽、搜尋、排序，章節與閱讀進度納入同步</changelogtext>
+        <changelogtext>[b]新增[/b] 閱讀器狀態列：可選擇顯示頁碼 / 電量 / 時間，支援調整順序與位置</changelogtext>
+        <changelogtext>[b]優化[/b] 開啟遠端大檔案時新增快取確認機制</changelogtext>
+        <changelogtext>[b]優化[/b] E-Ink 模式顯示：閱讀器工具列、進度條與設定彈窗改為純色不透明</changelogtext>
+        <changelogtext>[b]優化[/b] 頁漫縮放模式「適應螢幕」：自動放大橫向圖片改為自動放大跨頁掃描，預設關閉，按需開啟</changelogtext>
+        <changelogtext>[b]修復[/b] 影像增強 CPU 檔被誤判為跳過</changelogtext>
+    </changelogversion>
     <changelogversion versionName="1.8.0" changeDate="November 22, 2026">
         <changelogtext>[b]Komiho 1.8.0[/b]</changelogtext>
         <changelogtext>[b]新增[/b] 閱讀器濾鏡：影像亮度、影像對比度與伽馬</changelogtext>

@@ -163,7 +163,7 @@
     <string name="about">About Komiho</string>
     <string name="about_version">Version %1$s</string>
     <string name="about_changelog">What\'s new</string>
-    <string name="about_source_code">Source code</string>
+    <string name="about_source_code">Project homepage</string>
     <string name="about_feedback">Feedback &amp; suggestions</string>
     <string name="feedback_dialog_title">Choose a feedback channel</string>
     <string name="feedback_github">GitHub Issue</string>

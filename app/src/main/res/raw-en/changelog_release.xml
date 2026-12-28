@@ -6,6 +6,27 @@
   Keep both files in sync when adding a release.
 -->
 <changelog bulletedList="true">
+    <changelogversion versionName="2.0.0" changeDate="December 28, 2026">
+        <changelogtext>[b]Komiho 2.0.0[/b]</changelogtext>
+        <changelogtext>[b]Reworked MediaTek NPU image enhancement — thanks to GitHub@AngusHong for testing feedback; update to the [MTK model package](https://github.com/ruzhe85/Komiho/releases/download/qnn-model/komiho-model-mediatek.apk)[/b]</changelogtext>
+        <changelogtext>[b]New[/b] Paged panel-by-panel reading: automatic panel detection for the classic Buka comic-style panel-by-panel experience</changelogtext>
+        <changelogtext>[b]New[/b] Webtoon panel-by-panel reading: automatically turns webtoons into paged panels, greatly improving the reading experience</changelogtext>
+        <changelogtext>[b]New[/b] Jump between multiple folders inside an archive</changelogtext>
+        <changelogtext>[b]Improved[/b] Reader status bar can now show image enhancement status and panel progress</changelogtext>
+        <changelogtext>[b]Improved[/b] 115 source now supports loose images, EPUB/PDF/MOBI, auto-continuing to the next volume and list covers, consistent with other sources</changelogtext>
+        <changelogtext>[b]Improved[/b] NPU enhancement now supports Snapdragon 8EE6/8E6 [V85 model package](https://github.com/ruzhe85/Komiho/releases/download/qnn-model/komiho-model-v85.apk)</changelogtext>
+        <changelogtext>[b]Windows real-time upscaling comic reader [NeeView+](https://github.com/ruzhe85/NeeView-Plus/releases) has been released — no more eye strain on 4K screens[/b]</changelogtext>
+        <changelogtext>[b]MediaTek chip support[/b] Dimensity 7 / 8 / 9 series (9000–9400) and the new 9500 NPU are tested and working; 9600 / 9600 Pro are not supported yet. The model is compiled on first use and depends on the NeuroPilot and NPU driver in vendor firmware; on failure it falls back to GPU mode</changelogtext>
+    </changelogversion>
+    <changelogversion versionName="1.9.0" changeDate="December 1, 2026">
+        <changelogtext>[b]Komiho 1.9.0[/b]</changelogtext>
+        <changelogtext>[b]New[/b] 115 cloud drive source (direct OpenAPI access), with browsing, search and sorting; chapters and reading progress are synced</changelogtext>
+        <changelogtext>[b]New[/b] Reader status bar: choose to show page number / battery / time, with adjustable order and position</changelogtext>
+        <changelogtext>[b]Improved[/b] Opening large remote files now asks for cache confirmation</changelogtext>
+        <changelogtext>[b]Improved[/b] E-Ink mode: reader menus, progress bar and settings dialog use opaque solid colors</changelogtext>
+        <changelogtext>[b]Improved[/b] Paged reading → Zoom mode → Fit screen: "Automatically zoom into wide images" is now "Automatically zoom into two-page spreads", off by default and can be enabled when needed</changelogtext>
+        <changelogtext>[b]Fixed[/b] the CPU image-enhancement tier being wrongly treated as skipped</changelogtext>
+    </changelogversion>
     <changelogversion versionName="1.8.0" changeDate="November 22, 2026">
         <changelogtext>[b]Komiho 1.8.0[/b]</changelogtext>
         <changelogtext>[b]New[/b] Reader filters: image brightness, image contrast and gamma</changelogtext>

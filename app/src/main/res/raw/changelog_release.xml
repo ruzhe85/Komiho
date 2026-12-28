@@ -1,5 +1,17 @@
 <?xml version="1.0" encoding="utf-8"?>
 <changelog bulletedList="true">
+    <changelogversion versionName="2.0.0" changeDate="December 28,2026">
+        <changelogtext>[b]Komiho 2.0.0[/b]</changelogtext>
+        <changelogtext>[b]重做 MTK NPU 图像增强，感谢 Github@AngusHong 的测试反馈，需更新[MTK 模型包](https://github.com/ruzhe85/Komiho/releases/download/qnn-model/komiho-model-mediatek.apk)[/b]</changelogtext>
+        <changelogtext>[b]新增[/b] 页漫分镜阅读：自动识别分镜，实现经典布卡漫画式逐格阅读</changelogtext>
+        <changelogtext>[b]新增[/b] 条漫分镜阅读：自动识别分镜，条漫变页漫，大幅提升条漫阅读体验</changelogtext>
+        <changelogtext>[b]新增[/b] 压缩文件内多文件夹现在支持跳转</changelogtext>
+        <changelogtext>[b]优化[/b] 阅读器状态行，现在可显示图像增强状态与分镜进度</changelogtext>
+        <changelogtext>[b]优化[/b] 115 支持散图阅读、EPUB/PDF/MOBI、自动续卷与列表封面，与其他来源一致</changelogtext>
+        <changelogtext>[b]优化[/b] NPU 增强现在支持高通骁龙 8EE6/8E6 [V85模型包](https://github.com/ruzhe85/Komiho/releases/download/qnn-model/komiho-model-v85.apk)</changelogtext>
+        <changelogtext>[b]Windows 实时超分漫画阅读软件 [NeeView+](https://github.com/ruzhe85/NeeView-Plus/releases) 已经发布，4K 屏看漫画不烧心[/b]</changelogtext>
+        <changelogtext>[b]MTK 机型支持情况[/b] 天玑 7 系（7300/7500 等）、8 系（8300 等）、9 系（9000/9200/9300/9400）及新 NPU 9500 已测试可用；9600/9600 Pro 暂不支持。首次使用需编译，取决于厂商固件中的 NeuroPilot 与 NPU 驱动，失败会回落到 GPU 模式</changelogtext>
+    </changelogversion>
     <changelogversion versionName="1.9.0" changeDate="December 1,2026">
         <changelogtext>[b]Komiho 1.9.0[/b]</changelogtext>
         <changelogtext>[b]新增[/b] 115 网盘来源（OpenAPI 直连），支持浏览、搜索、排序，章节与阅读进度纳入同步</changelogtext>

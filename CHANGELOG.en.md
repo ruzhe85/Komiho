@@ -1,5 +1,33 @@
 # Komiho Changelog
 
+## v2.0.0 (2026-12-28)
+
+- **Reworked MediaTek NPU image enhancement — thanks to GitHub@AngusHong for testing feedback; update to the [MTK model package](https://github.com/ruzhe85/Komiho/releases/download/qnn-model/komiho-model-mediatek.apk)**
+- **New Paged panel-by-panel reading: automatic panel detection for the classic Buka comic-style panel-by-panel experience**
+- **New Webtoon panel-by-panel reading: automatically turns webtoons into paged panels, greatly improving the reading experience**
+- New Jump between multiple folders inside an archive
+- Improved Reader status bar can now show image enhancement status and panel progress
+- Improved 115 source now supports loose images, EPUB/PDF/MOBI, auto-continuing to the next volume and list covers, consistent with other sources
+- Improved NPU enhancement now supports Snapdragon 8EE6/8E6 ([V85 model package](https://github.com/ruzhe85/Komiho/releases/download/qnn-model/komiho-model-v85.apk))
+- **Windows real-time upscaling comic reader [NeeView+](https://github.com/ruzhe85/NeeView-Plus/releases) has been released — no more eye strain on 4K screens**
+
+### MediaTek chip support
+
+| Chip | Tested devices | Support |
+| --- | --- | --- |
+| Dimensity 7 series (7300 / 7500, etc.) | OnePlus Turbo7, Honor X90 Pro Max | Works |
+| Dimensity 8 series (8300, etc.) | Honor Power2, OPPO Reno16 | Works |
+| Dimensity 9 series (9000 / 9200 / 9300 / 9400) | Samsung Galaxy Tab S10 Ultra (9300+) | Works |
+| Dimensity 9 series new NPU (9500) | OPPO Find X9s Pro | Works |
+| Dimensity 9 series new NPU (9600 / 9600 Pro) | OPPO Find X10 Pro Max (9600 Pro) | Not supported yet |
+
+> Special notes:
+> 1. Dimensity 9500 switched to a new NPU architecture; some models work, depending on vendor firmware — try at your own risk
+> 2. Dimensity 9600 / 9600 Pro lack complete official support and are disabled by default
+> 3. The MTK model is compiled on first use; different devices may or may not succeed, please try
+> 4. The phone system must ship with the corresponding NPU driver
+> 5. On some devices, firmware issues may cause a fallback to GPU mode
+
 ## v1.9.0 (2026-12-01)
 
 - New 115 cloud drive source (direct OpenAPI access), with browsing, search and sorting; chapters and reading progress are synced
