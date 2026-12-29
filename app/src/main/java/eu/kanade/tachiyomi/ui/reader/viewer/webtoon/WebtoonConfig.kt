@@ -62,7 +62,7 @@ class WebtoonConfig(
 
     var tapScrollChangedListener: (() -> Unit)? = null
 
-    // Komiho: webtoon 预取深度（extra layout space 倍数）。1 = 当前行为，上限 3。
+    // Komiho: webtoon 预取深度（extra layout space 倍数）。1 = 当前行为，上限 4。
     var webtoonPrefetchDepth: Int = readerPreferences.webtoonPrefetchDepth.get()
         .coerceIn(
             ReaderPreferences.WEBTOON_PREFETCH_DEPTH_MIN,

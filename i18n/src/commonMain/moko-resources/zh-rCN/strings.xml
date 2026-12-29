@@ -391,6 +391,7 @@
     <string name="webtoon_prefetch_1">1 屏</string>
     <string name="webtoon_prefetch_2">2 屏</string>
     <string name="webtoon_prefetch_3">3 屏</string>
+    <string name="webtoon_prefetch_4">4 屏</string>
     <string name="pref_webtoon_tap_scroll_duration">滚动动画速度</string>
     <string name="pref_webtoon_original_resolution">原始分辨率</string>
     <string name="pref_image_enhancement_group">图像</string>

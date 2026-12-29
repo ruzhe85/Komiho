@@ -326,7 +326,7 @@ private fun ColumnScope.WebtoonViewerSettings(screenModel: ReaderSettingsScreenM
         }
     }
 
-    // Komiho: webtoon 预取深度（1=当前行为，2/3=加大预取提前解码，缓解 NPU 增强黑屏）
+    // Komiho: webtoon 预取深度（1=当前行为，2/3/4=加大预取提前解码，缓解 NPU 增强黑屏）
     val webtoonPrefetchDepth by screenModel.preferences.webtoonPrefetchDepth.collectAsState()
     SettingsChipRow(MR.strings.pref_webtoon_prefetch_depth) {
         ReaderPreferences.WebtoonPrefetchDepth.mapIndexed { index, it ->

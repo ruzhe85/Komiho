@@ -153,6 +153,10 @@ internal class WebtoonPanelOverlayView(context: Context) : View(context) {
     val isShowingTransition: Boolean
         get() = transitionContent != null
 
+    /** 当前已有可显示的分镜内容；加载新分镜时可保留它，避免清屏黑一下。 */
+    val hasDisplayContent: Boolean
+        get() = visibility == VISIBLE && !loading && transitionContent == null && slices.isNotEmpty()
+
     fun showTransition(content: WebtoonPanelTransitionContent) {
         cancelScrollAnimation()
         finishTransition()
@@ -328,7 +332,7 @@ internal class WebtoonPanelOverlayView(context: Context) : View(context) {
         canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), backgroundPaint)
 
         if (loading) {
-            val text = "检测分镜…"
+            val text = "加载中…"
             val baseline = height / 2f - (hintPaint.descent() + hintPaint.ascent()) / 2f
             canvas.drawText(text, width / 2f, baseline, hintPaint)
         } else if (transitionContent != null) {

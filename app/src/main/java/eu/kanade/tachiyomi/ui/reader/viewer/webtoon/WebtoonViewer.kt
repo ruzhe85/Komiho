@@ -145,6 +145,8 @@ class WebtoonViewer(
     private var panelEnhanceJob: Job? = null
     private var panelEnhanceSignal: Channel<Unit>? = null
     private val panelHandoffBitmaps = HashMap<ReaderPage, Bitmap>()
+    /** 仍由 holder 持有的位图：共享给分镜显示，但回收时不能由分镜侧释放。 */
+    private val holderSharedBitmaps = HashSet<Bitmap>()
     private val panelEnhanceStatusByPage = HashMap<Int, String>()
     @Volatile
     private var panelTransitionActive = false
@@ -188,12 +190,69 @@ class WebtoonViewer(
     /**
      * Komiho: apply the webtoon prefetch depth to the layout manager's extra
      * layout space. extraLayoutSpace = one tap-scroll distance multiplied by the
-     * user's prefetch depth (1 = original ~1-screen behaviour, up to 3 screens).
+     * user's prefetch depth (1 = original ~1-screen behaviour, up to 4 screens).
      * Larger depth pre-binds more pages so NPU enhancement finishes before they
      * scroll into view, eliminating the black flash on arrival.
      */
     private fun applyWebtoonPrefetch() {
         layoutManager.extraLayoutSpace = scrollDistance * config.webtoonPrefetchDepth
+    }
+
+    /** 分镜检测窗口按「屏高」跟随预取深度，与 applyWebtoonPrefetch() 同源。 */
+    private fun panelPrefetchScreens(): Float {
+        val readerHeight = (recycler.height.takeIf { it > 0 }
+            ?: activity.resources.displayMetrics.heightPixels).coerceAtLeast(1)
+        return scrollDistance.toFloat() * config.webtoonPrefetchDepth / readerHeight
+    }
+
+    /** 单页约占几屏；未载入 profile 时保守按 1 屏。 */
+    private fun pageScreens(index: Int): Float {
+        val profile = panelProfiles[index] ?: return 1f
+        val readerHeight = (recycler.height.takeIf { it > 0 }
+            ?: activity.resources.displayMetrics.heightPixels).coerceAtLeast(1)
+        val heightPx = panelPageWidthPx().toFloat() * profile.height /
+            WebtoonPanelDetector.PREVIEW_WIDTH
+        return (heightPx / readerHeight).coerceIn(0.2f, 10f)
+    }
+
+    /** 以 [anchor] 为中心按累计页高向两侧扩到 [targetScreens]，返回含 end 的闭区间。 */
+    private fun panelRangeByScreens(anchor: Int, targetScreens: Float): Pair<Int, Int> {
+        val last = panelPages.lastIndex.coerceAtLeast(0)
+        val center = anchor.coerceIn(0, last)
+        var start = center
+        var back = 0f
+        while (start > 0 && back < targetScreens) {
+            start--
+            back += pageScreens(start)
+        }
+        var end = center
+        var forward = 0f
+        while (end < last && forward < targetScreens) {
+            end++
+            forward += pageScreens(end)
+        }
+        return start to end
+    }
+
+    /** 从现有窗口边缘继续按累计页高扩展 [targetScreens]。 */
+    private fun extendPanelRangeByScreens(forward: Boolean, targetScreens: Float): Pair<Int, Int> {
+        val last = panelPages.lastIndex.coerceAtLeast(0)
+        var start = panelRangeStart
+        var end = panelRangeEnd
+        if (forward) {
+            var acc = 0f
+            while (end < last && acc < targetScreens) {
+                end++
+                acc += pageScreens(end)
+            }
+        } else {
+            var acc = 0f
+            while (start > 0 && acc < targetScreens) {
+                start--
+                acc += pageScreens(start)
+            }
+        }
+        return start to end
     }
 
     /**
@@ -566,8 +625,8 @@ class WebtoonViewer(
         activity.viewModel.setPanelModeActive(true)
         frame.interactEnabled = false
         recycler.suppressLayout(true)
-        pauseHoldersForPanelMode()
         openPanelBitmapCache()
+        pauseHoldersForPanelMode()
         panelOverlay.showLoading()
         appendLoadedNextPanelChapters(allowPrefetch = false)
         panelRangeStart = max(0, currentIndex - 1)
@@ -583,6 +642,18 @@ class WebtoonViewer(
             withUIContext {
                 if (!panelModeActive || sessionId != panelSessionId) return@withUIContext
                 panelProfiles.putAll(loaded)
+                // 已有页高信息后，按预取深度对应的屏数重新收紧/扩展检测窗口。
+                val (desiredStart, desiredEnd) = panelRangeByScreens(currentIndex, panelPrefetchScreens())
+                if (desiredStart != panelRangeStart || desiredEnd != panelRangeEnd) {
+                    val extra = withIOContext {
+                        loadPanelProfiles(desiredStart, desiredEnd, HashMap(panelProfiles))
+                    }
+                    if (!panelModeActive || sessionId != panelSessionId) return@withUIContext
+                    panelProfiles.putAll(extra)
+                    panelRangeStart = desiredStart
+                    panelRangeEnd = desiredEnd
+                }
+                panelProfiles.keys.removeAll { it < panelRangeStart || it > panelRangeEnd }
                 panels = WebtoonPanelDetector.detect(
                     panelProfiles.values.toList(),
                     chapterBreakBeforePages = panelChapterBreaks,
@@ -613,7 +684,7 @@ class WebtoonViewer(
                 continue
             }
             val page = panelPages.getOrNull(index) ?: continue
-            // 分镜检测不依赖 NPU/超分，直接用原图缩放预览，避免和 holder 争抢。
+            // 分镜检测固定从原图解小预览：不受 NPU/增强像素影响，保证跨页白行判定稳定。
             if (!ensurePageReady(page)) continue
             val preview = WebtoonPanelImageLoader.loadPreview(page, crop, aggressive) ?: continue
             try {
@@ -704,10 +775,14 @@ class WebtoonViewer(
             notifyPanelPageLoaded(panel)
             trimPanelCachesForPanel(panel)
             schedulePanelEnhancements(index)
+            prewarmAdjacentPanelPages(index)
             maybePrefetchPanelRange()
             return
         }
-        panelOverlay.showLoading()
+        // 已有分镜画面时保留上一格，避免每次缓存未命中都清屏黑一下。
+        if (!panelOverlay.hasDisplayContent) {
+            panelOverlay.showLoading()
+        }
         val crop = panelCropBorders()
         val aggressive = panelCropAggressive()
         val pageWidth = panelPageWidthPx()
@@ -725,7 +800,7 @@ class WebtoonViewer(
                         updatePanelEnhanceStatus(panel)
                         notifyPanelPageLoaded(panel)
                         trimPanelCachesForPanel(panel)
-                    } else {
+                    } else if (!panelOverlay.hasDisplayContent) {
                         panelOverlay.showLoading()
                     }
                     return@withUIContext
@@ -736,6 +811,7 @@ class WebtoonViewer(
                 updatePanelEnhanceStatus(panel)
                 notifyPanelPageLoaded(panel)
                 trimPanelCachesForPanel(panel)
+                prewarmAdjacentPanelPages(index)
             }
         }
         maybePrefetchPanelRange()
@@ -825,28 +901,26 @@ class WebtoonViewer(
         pageWidth: Int,
     ): List<WebtoonPanelRenderSlice> {
         val pages = panel.slices.map { it.pageIndex }.distinct()
-        // 跨页合并分镜的所有切片必须来自同一画质层：全部已超分才用超分图，
-        // 否则统一用原图，避免页缝两侧一边超分一边原图出现明显拼缝。
-        val allEnhanced = synchronized(panelBitmapLock) {
-            panelBitmapCacheOpen &&
-                pages.isNotEmpty() &&
-                pages.all { panelEnhancedCache.containsKey(it) }
+        // 全分镜同档：全部超分才用超分图，否则统一原图，保证跨页拼接缝两侧画质一致。
+        val useEnhanced = synchronized(panelBitmapLock) {
+            panelBitmapCacheOpen && pages.all { panelEnhancedCache[it]?.isRecycled == false }
         }
         val bitmaps = HashMap<Int, Bitmap?>()
         for (slice in panel.slices) {
             if (slice.pageIndex in bitmaps) continue
-            if (allEnhanced) {
-                cachedPanelBitmap(panelEnhancedCache, slice.pageIndex)?.let {
-                    bitmaps[slice.pageIndex] = it
-                    continue
+            val cached = synchronized(panelBitmapLock) {
+                if (!panelBitmapCacheOpen) null
+                else if (useEnhanced) {
+                    panelEnhancedCache[slice.pageIndex]?.takeIf { !it.isRecycled }
+                } else {
+                    panelRawCache[slice.pageIndex]?.takeIf { !it.isRecycled }
                 }
             }
-            // 原图缓存直接复用
-            cachedPanelBitmap(panelRawCache, slice.pageIndex)?.let {
-                bitmaps[slice.pageIndex] = it
+            if (cached != null) {
+                bitmaps[slice.pageIndex] = cached
                 continue
             }
-            // 先解全分辨率原图占位，超分交给后台队列逐页升级
+            // 缓存未命中才解全分辨率原图，超分交给后台队列逐页升级
             val page = panelPages.getOrNull(slice.pageIndex)
             if (page == null) {
                 bitmaps[slice.pageIndex] = null
@@ -961,13 +1035,19 @@ class WebtoonViewer(
         val bitmaps = HashMap<Int, Bitmap?>()
         synchronized(panelBitmapLock) {
             if (!panelBitmapCacheOpen) return null
-            val allEnhanced = pages.all { panelEnhancedCache.containsKey(it) }
-            val source = if (allEnhanced) panelEnhancedCache else panelRawCache
+            val crossPage = panel.slices.size > 1
+            val allEnhanced = pages.all { panelEnhancedCache[it]?.isRecycled == false }
+            // 跨页拼接分镜必须整组同档（全原图或全超分），避免页缝两侧画质不一致；
+            // 单页分镜则逐页优先用超分图，部分页超分也能立即显示。
+            val useEnhanced = !crossPage || allEnhanced
             for (pageIndex in pages) {
-                val bitmap = source[pageIndex]
-                if (bitmap != null && !bitmap.isRecycled) {
-                    bitmaps[pageIndex] = bitmap
+                val bitmap = if (useEnhanced) {
+                    panelEnhancedCache[pageIndex]?.takeIf { !it.isRecycled }
+                        ?: if (crossPage) null else panelRawCache[pageIndex]?.takeIf { !it.isRecycled }
+                } else {
+                    panelRawCache[pageIndex]?.takeIf { !it.isRecycled }
                 }
+                if (bitmap != null) bitmaps[pageIndex] = bitmap
             }
         }
         if (pages.any { it !in bitmaps }) return null
@@ -1201,6 +1281,7 @@ class WebtoonViewer(
                     }
                     val keep = synchronized(panelBitmapLock) { panelWantedPages.toSet() }
                     trimPanelBitmapCache(panelEnhancedCache, PANEL_ENHANCED_CACHE_LIMIT, keep)
+                    evictRawForEnhancedPages()
                     refreshCurrentPanelAfterEnhance(pageIndex)
                 }
             }
@@ -1226,6 +1307,8 @@ class WebtoonViewer(
     private fun releasePanelBitmap(bitmap: Bitmap) {
         if (bitmap.isRecycled) return
         val deferred = synchronized(panelBitmapLock) {
+            // holder 仍在显示的位图只共享引用，回收由 holder 生命周期负责。
+            if (bitmap in holderSharedBitmaps) return
             if (panelTransitionActive) {
                 panelDeferredRecycles += bitmap
                 true
@@ -1297,48 +1380,115 @@ class WebtoonViewer(
         evicted.forEach { releasePanelBitmap(it) }
     }
 
-    private fun trimPanelCachesForPanel(panel: WebtoonPanel) {
-        val keepPages = panel.slices.map { it.pageIndex }.toSet()
-        val allEnhanced = synchronized(panelBitmapLock) {
-            keepPages.isNotEmpty() && keepPages.all { panelEnhancedCache.containsKey(it) }
+    /** 当前分镜 + 前后各一个分镜涉及的页；窗口内不淘汰，避免来回翻格反复解码。 */
+    private fun panelKeepPages(): Set<Int> {
+        val keep = HashSet<Int>()
+        for (delta in -1..1) {
+            panels.getOrNull(currentPanelIndex + delta)?.let { panel ->
+                for (slice in panel.slices) keep += slice.pageIndex
+            }
         }
-        // 只有当前分镜所有页都已超分时才淘汰原图；否则保留原图用于整镜统一显示。
-        if (allEnhanced) {
-            evictRawForEnhanced(panel)
-        }
-        val rawKeep = if (allEnhanced) emptySet() else keepPages
-        trimPanelBitmapCache(panelRawCache, PANEL_RAW_CACHE_LIMIT, rawKeep)
-        trimPanelBitmapCache(panelEnhancedCache, PANEL_ENHANCED_CACHE_LIMIT, keepPages)
+        synchronized(panelBitmapLock) { keep.addAll(panelWantedPages) }
+        return keep
     }
 
-    private fun evictRawForEnhanced(panel: WebtoonPanel) {
+    private fun trimPanelCachesForPanel(panel: WebtoonPanel) {
+        val keepPages = panelKeepPages()
+        trimPanelBitmapCache(panelRawCache, PANEL_RAW_CACHE_LIMIT, keepPages)
+        trimPanelBitmapCache(panelEnhancedCache, PANEL_ENHANCED_CACHE_LIMIT, keepPages)
+        evictRawForEnhancedPages()
+    }
+
+    /**
+     * 淘汰已有超分图的原图；跨页拼接分镜要等整组页都超分后才淘汰，
+     * 否则另一页仍是原图时会破坏页缝两侧的画质一致性。
+     */
+    private fun evictRawForEnhancedPages() {
         val evicted = ArrayList<Bitmap>()
         synchronized(panelBitmapLock) {
-            for (pageIndex in panel.slices.map { it.pageIndex }.distinct()) {
-                if (panelEnhancedCache.containsKey(pageIndex)) {
-                    panelRawCache.remove(pageIndex)?.let { evicted += it }
+            val iterator = panelRawCache.entries.iterator()
+            while (iterator.hasNext()) {
+                val entry = iterator.next()
+                val pageIndex = entry.key
+                if (panelEnhancedCache[pageIndex]?.isRecycled != false) continue
+                val blocked = panels.any { panel ->
+                    panel.slices.size > 1 &&
+                        panel.slices.any { it.pageIndex == pageIndex } &&
+                        panel.slices.any { panelEnhancedCache[it.pageIndex]?.isRecycled != false }
                 }
+                if (blocked) continue
+                iterator.remove()
+                evicted += entry.value
             }
         }
         evicted.forEach { releasePanelBitmap(it) }
     }
 
+    /** 后台预解前后相邻分镜的共享页位图，让前后翻格直接命中缓存、不闪“加载中”。 */
+    private fun prewarmAdjacentPanelPages(index: Int) {
+        if (!panelModeActive) return
+        val targets = buildList {
+            panels.getOrNull(index - 1)?.let { addAll(it.slices.map { slice -> slice.pageIndex }) }
+            panels.getOrNull(index + 1)?.let { addAll(it.slices.map { slice -> slice.pageIndex }) }
+        }.distinct()
+        if (targets.isEmpty()) return
+        val keep = panelKeepPages()
+        val missing = synchronized(panelBitmapLock) {
+            if (!panelBitmapCacheOpen) return
+            targets.filter { it !in panelEnhancedCache && it !in panelRawCache }
+        }
+        if (missing.isEmpty()) return
+        scope.launch {
+            val crop = panelCropBorders()
+            val aggressive = panelCropAggressive()
+            val pageWidth = panelPageWidthPx()
+            for (pageIndex in missing) {
+                if (!panelModeActive || !currentCoroutineContext().isActive) break
+                val exists = synchronized(panelBitmapLock) {
+                    !panelBitmapCacheOpen ||
+                        pageIndex in panelEnhancedCache ||
+                        pageIndex in panelRawCache
+                }
+                if (exists) continue
+                val page = panelPages.getOrNull(pageIndex) ?: continue
+                val bitmap = withIOContext {
+                    if (!ensurePageReady(page)) null
+                    else WebtoonPanelImageLoader.loadDisplayPage(page, crop, aggressive, pageWidth)
+                } ?: continue
+                if (storePanelBitmap(panelRawCache, pageIndex, bitmap) == null) continue
+                trimPanelBitmapCache(panelRawCache, PANEL_RAW_CACHE_LIMIT, keep)
+            }
+        }
+    }
+
     private fun openPanelBitmapCache() {
         cancelPanelEnhanceWorker()
-        val oldHandoff = panelHandoffBitmaps.values.toList()
+        // 退出分镜时交接给 holder、但尚未被取走的位图可直接复用，避免再次进入分镜时重解码。
+        val reusable = ArrayList<Pair<Int, Bitmap>>()
+        for ((page, bitmap) in panelHandoffBitmaps.entries.toList()) {
+            val pageIndex = panelPages.indexOf(page)
+            if (pageIndex >= 0 && !bitmap.isRecycled) {
+                reusable += pageIndex to bitmap
+            } else {
+                releasePanelBitmap(bitmap)
+            }
+        }
         panelHandoffBitmaps.clear()
-        oldHandoff.forEach { releasePanelBitmap(it) }
         val old = ArrayList<Bitmap>()
         synchronized(panelBitmapLock) {
             old += panelRawCache.values
             old += panelEnhancedCache.values
             panelRawCache.clear()
             panelEnhancedCache.clear()
+            for ((pageIndex, bitmap) in reusable) {
+                panelRawCache[pageIndex] = bitmap
+            }
             panelPendingPages.clear()
             panelWantedPages.clear()
             panelEnhanceInFlight = -1
             panelBitmapCacheOpen = true
         }
+        trimPanelBitmapCache(panelRawCache, PANEL_RAW_CACHE_LIMIT, emptySet())
         old.forEach { releasePanelBitmap(it) }
         val signal = Channel<Unit>(Channel.CONFLATED)
         panelEnhanceSignal = signal
@@ -1395,6 +1545,7 @@ class WebtoonViewer(
             panelHandoffBitmaps.clear()
             stale.forEach { releasePanelBitmap(it) }
         }
+        synchronized(panelBitmapLock) { holderSharedBitmaps.clear() }
     }
 
     private fun cancelPanelEnhanceWorker() {
@@ -1416,6 +1567,15 @@ class WebtoonViewer(
             val child = recycler.getChildAt(i) ?: continue
             val holder = recycler.getChildViewHolder(child) as? WebtoonPageHolder ?: continue
             holder.suspendForPanelMode()
+            // 直接复用 holder 已解码/已增强的位图：同一页只留一份内存，不再重新解码。
+            val page = holder.boundPage()
+            val bitmap = holder.displayedBitmap()
+            if (page != null && bitmap != null) {
+                synchronized(panelBitmapLock) {
+                    holderSharedBitmaps += bitmap
+                    panelRawCache[page.index] = bitmap
+                }
+            }
         }
     }
 
@@ -1606,14 +1766,15 @@ class WebtoonViewer(
 
     /**
      * 分镜范围边缘的分镜可能还没看到相邻页而被误判成独立的半页：
-     * 在接近范围首尾时提前向后/向前多载入两页，保证用户翻到边界前已合并成完整分镜。
+     * 在接近范围首尾时按预取深度对应的屏数提前扩展，保证翻到边界前已合并成完整分镜。
      */
     private fun maybePrefetchPanelRange() {
         if (!panelModeActive || panelExtending || panels.isEmpty()) return
         maybePreloadNextPanelChapter()
+        val edgePanels = 1.coerceAtLeast(panels.size / 4)
         val forwardNeeded = panelRangeEnd < panelPages.lastIndex &&
-            currentPanelIndex >= panels.lastIndex - 1
-        val backwardNeeded = panelRangeStart > 0 && currentPanelIndex <= 1
+            currentPanelIndex >= panels.lastIndex - edgePanels
+        val backwardNeeded = panelRangeStart > 0 && currentPanelIndex <= edgePanels - 1
         when {
             forwardNeeded -> extendPanelRange(forward = true, advance = false)
             backwardNeeded -> extendPanelRange(forward = false, advance = false)
@@ -1634,8 +1795,7 @@ class WebtoonViewer(
 
     private fun extendPanelRange(forward: Boolean, advance: Boolean) {
         if (panelExtending || panelPages.isEmpty()) return
-        val newStart = if (forward) panelRangeStart else max(0, panelRangeStart - 2)
-        val newEnd = if (forward) min(panelPages.lastIndex, panelRangeEnd + 2) else panelRangeEnd
+        val (newStart, newEnd) = extendPanelRangeByScreens(forward, panelPrefetchScreens())
         if (newStart == panelRangeStart && newEnd == panelRangeEnd) return
         val oldPanel = panels.getOrNull(currentPanelIndex)
         val oldFirst = oldPanel?.slices?.firstOrNull()
@@ -1652,6 +1812,7 @@ class WebtoonViewer(
                     panelProfiles.putAll(loaded)
                     panelRangeStart = newStart
                     panelRangeEnd = newEnd
+                    panelProfiles.keys.removeAll { it < newStart || it > newEnd }
                     panels = WebtoonPanelDetector.detect(
                         panelProfiles.values.toList(),
                         chapterBreakBeforePages = panelChapterBreaks,
@@ -2149,15 +2310,15 @@ private const val EASE_OUT_DURATION_MAX_MS = 2000L
 // 陈旧快照丢弃（如间隔较久的后续双击，不再回滚第一次的翻页）。
 private const val DOUBLE_TAP_ROLLBACK_WINDOW_MS = 350L
 
-/** 条漫分镜按需加载相邻页的等待上限，避免网络/解码异常时永远停在“检测分镜”。 */
+/** 条漫分镜按需加载相邻页的等待上限，避免网络/解码异常时永远停在“加载中”。 */
 private const val PANEL_PAGE_LOAD_TIMEOUT_MS = 15_000L
 
-/** 分镜模式内复用的超分页缓存数：当前分镜页 + 向后预取的 2 页。 */
+/** 分镜模式内复用的超分页缓存数：每页位图在超分后就地替换原图，只占一份内存。 */
 private const val PANEL_ENHANCED_CACHE_LIMIT = 3
-/** 分镜模式内原图占位缓存数；一旦该页有超分图会立即淘汰原图。 */
-private const val PANEL_RAW_CACHE_LIMIT = 1
+/** 分镜模式内共享页位图缓存数：直接复用 holder 已解码位图，避免重复解码与重复占用。 */
+private const val PANEL_RAW_CACHE_LIMIT = 3
 /** 分镜模式向后预取超分的页数。 */
-private const val PANEL_ENHANCE_PREFETCH_PAGES = 2
+private const val PANEL_ENHANCE_PREFETCH_PAGES = 3
 /** 条漫分镜「平移 / 覆盖」切换动画时长，与页漫点击翻页一致。 */
 private const val PANEL_TURN_DURATION_MS = 400
 /** 跨页拼接缝处清理空白残边的通道阈值（浅色/深色背景都支持）。 */

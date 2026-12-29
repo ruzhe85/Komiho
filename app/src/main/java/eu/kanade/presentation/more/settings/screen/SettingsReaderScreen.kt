@@ -458,7 +458,7 @@ object SettingsReaderScreen : SearchableSettings {
                         .toMap(),
                     title = stringResource(MR.strings.pref_webtoon_tap_scroll_distance),
                 ),
-                // Komiho: webtoon 预取深度（1=当前，2/3=加大预取缓解 NPU 增强黑屏）
+                // Komiho: webtoon 预取深度（1=当前，2/3/4=加大预取缓解 NPU 增强黑屏）
                 Preference.PreferenceItem.ListPreference(
                     preference = readerPreferences.webtoonPrefetchDepth,
                     entries = ReaderPreferences.WebtoonPrefetchDepth

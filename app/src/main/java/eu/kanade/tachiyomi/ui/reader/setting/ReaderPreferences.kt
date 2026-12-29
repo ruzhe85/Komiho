@@ -815,14 +815,15 @@ class ReaderPreferences(
 
         val WebtoonTapScrollFractions = floatArrayOf(0.5f, 0.75f, 1.0f)
 
-        // Komiho: webtoon 预取深度档位（倍数）。1 = 当前原版行为，上限 3。
+        // Komiho: webtoon 预取深度档位（倍数）。1 = 当前原版行为，上限 4。
         const val WEBTOON_PREFETCH_DEPTH_MIN = 1
-        const val WEBTOON_PREFETCH_DEPTH_MAX = 3
+        const val WEBTOON_PREFETCH_DEPTH_MAX = 4
         const val WEBTOON_PREFETCH_DEPTH_DEFAULT = 1
         val WebtoonPrefetchDepth = listOf(
             MR.strings.webtoon_prefetch_1,
             MR.strings.webtoon_prefetch_2,
             MR.strings.webtoon_prefetch_3,
+            MR.strings.webtoon_prefetch_4,
         )
 
         // Komiho 翻页动画 v2 的速度档位：每屏基准时长（ms），越小越快。
