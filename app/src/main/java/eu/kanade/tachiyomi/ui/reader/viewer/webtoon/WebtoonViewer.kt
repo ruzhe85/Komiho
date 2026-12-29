@@ -1443,7 +1443,7 @@ class WebtoonViewer(
             val aggressive = panelCropAggressive()
             val pageWidth = panelPageWidthPx()
             for (pageIndex in missing) {
-                if (!panelModeActive || !currentCoroutineContext().isActive) break
+                if (!panelModeActive || !isActive) break
                 val exists = synchronized(panelBitmapLock) {
                     !panelBitmapCacheOpen ||
                         pageIndex in panelEnhancedCache ||
