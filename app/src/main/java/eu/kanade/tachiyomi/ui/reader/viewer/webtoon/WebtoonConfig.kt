@@ -134,6 +134,9 @@ class WebtoonConfig(
             .register({ }, { imagePropertyChangedListener?.invoke() })
         readerPreferences.aiBypassFitGate
             .register({ }, { imagePropertyChangedListener?.invoke() })
+        // Komiho (2026-12-29): 超长条漫分段增强开关同样进 enhancementCacheKey，改了要重渲染。
+        readerPreferences.aiSegmentLongStrip
+            .register({ }, { imagePropertyChangedListener?.invoke() })
         // Komiho (2026-10-01): AI 面积回缩开关/强度同样进 imageFingerprint（经
         // enhancementCacheKey），不注册的话已绑定 holder 不会重渲染。
         readerPreferences.aiAreaDownscale

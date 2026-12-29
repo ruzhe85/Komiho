@@ -620,6 +620,7 @@
     <string name="ai_npu_compile_done">NPU model compiled — saved for later use</string>
     <string name="ai_npu_compile_failed">Compiling the model failed — GPU enhancement will be used instead</string>
     <string name="ai_bypass_fit">Force enhancement on high-resolution images</string>
+    <string name="ai_segment_long_strip">Segment enhancement for extra-long strips</string>
     <string name="ai_area_downscale">Reduce moiré</string>
     <string name="ai_area_downscale_strength">Filter strength</string>
     <string name="ai_area_strength_light">Medium</string>

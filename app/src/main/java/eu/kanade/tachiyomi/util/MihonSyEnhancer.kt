@@ -3,6 +3,9 @@ package eu.kanade.tachiyomi.util
 // Komiho: Application is used by the GPU AI upscaler (model asset extraction).
 import android.app.Application
 import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.Rect
 import android.os.SystemClock
 import eu.kanade.domain.ui.UiPreferences
 import eu.kanade.tachiyomi.ui.reader.setting.ReaderPreferences
@@ -46,6 +49,26 @@ object MihonSyEnhancer {
      * 位图像素走 native 堆、不进 Java 堆上限，8GB 机型余量充足（8MP 输入门 = 800 宽下高 ≤11250）。
      */
     private const val MAX_ENHANCE_OUTPUT_PIXELS = 36_000_000L
+
+    /**
+     * Komiho (2026-12-29): 超长条漫分段增强的整图输出上限（64MP ≈ 256MB ARGB_8888）。
+     *
+     * 仅当 [ReaderPreferences.aiSegmentLongStrip] 开启、AI 档、长条条漫、整图 2x 输出超过
+     * [MAX_ENHANCE_OUTPUT_PIXELS] 但不超过本值时生效（见 [canSegmentLongStrip]）。每段输出
+     * 仍 ≤12MP 级（受 [MAX_SEGMENT_INPUT_PIXELS] 约束），灰度/中和等中间缓冲按段分配，所以
+     * 整图 64MP 的峰值与 36MP 整图路径同量级（约 360–420MB @1280×10240），而不是整图 52MP
+     * 直接跑的 450–520MB。普通页与未超限条漫不受影响，仍按 36MP 收口。
+     */
+    private const val MAX_SEGMENTED_OUTPUT_PIXELS = 64_000_000L
+
+    /** 分段时每段输入像素预算（3MP → 段输出 ≤12MP ≈ 48MB），决定每段高度与瞬时峰值。 */
+    private const val MAX_SEGMENT_INPUT_PIXELS = 3_000_000L
+
+    /** 长条判据（高/宽比），与解码侧 TachiyomiImageDecoder 的 isTallStrip 同口径（>2.5）。 */
+    private const val TALL_STRIP_ASPECT = 2.5f
+
+    /** 段间重叠的最小源行数（覆盖 Vulkan prepadding 18 / LiteRT 10，并给插件模型留余量）。 */
+    private const val MIN_SEGMENT_OVERLAP_ROWS = 64
 
     /**
      * AI 超分档的档位值（ncnn + Vulkan / QNN HTP，固定 2x）。见
@@ -274,7 +297,12 @@ object MihonSyEnhancer {
         // 不但白烧算力（实测单页 2.5~6s，串行排队时单页总耗可达 15s），最后那次非整数重采样
         // 还会抹细节：实测 1600×20164 → AI 2x = 3200×40328 (129MP) → 缩到 1593×20082，
         // **比源宽 1600 还窄**。这类输入（本地已超分好的大图正是典型）直接不增强。
-        if (mode != 0 && exceedsOutputCap(input, mode, preferences)) {
+        // Komiho (2026-12-29): 超长条漫分段增强 —— 整图输出超 36MP 但开关开、长条且 ≤64MP
+        // 时改走分段路径；其余超限情况保持原样整页 skip。
+        val segmentLongStrip = mode == ENHANCE_MODE_AI_UPX2 &&
+            exceedsOutputCap(input, mode, preferences) &&
+            canSegmentLongStrip(input, preferences)
+        if (mode != 0 && exceedsOutputCap(input, mode, preferences) && !segmentLongStrip) {
             logcat(LogPriority.WARN) {
                 val inPx = input.width.toLong() * input.height.toLong()
                 val scale = scaleFor(mode, preferences)
@@ -309,7 +337,8 @@ object MihonSyEnhancer {
         // ⚠️ 只对 QNN/HTP 建 —— Vulkan 从未出现色块，且原生 postproc 已整页强制中性，
         // 在 Vulkan 上这一步是纯开销（判据与依据见 [needsGrayMask]）。
         var grayMask: Pair<ByteArray, Int>? = null
-        if (mode == 5 && needsGrayMask(preferences)) {
+        // Komiho: 分段路径在每段内部做段级钳位/掩膜，这里不做整图版本（否则 52MB 临时数组白开）。
+        if (mode == 5 && !segmentLongStrip && needsGrayMask(preferences)) {
             val clamped = clampGrayForAi(src)
             src = clamped.first
             grayMask = clamped.second
@@ -367,10 +396,18 @@ object MihonSyEnhancer {
 
             // Komiho: GPU AI upscale (ncnn + Vulkan). Scale is fixed by the model (2x).
             5 -> {
-                enhanceWithGpu(src, preferences, sourceTag, gpuTiming, pageIndex)
+                if (segmentLongStrip) {
+                    enhanceSegmentedStrip(src, preferences, sourceTag, gpuTiming, pageIndex)
+                } else {
+                    enhanceWithGpu(src, preferences, sourceTag, gpuTiming, pageIndex)
+                }
             }
 
             else -> null
+        }
+        if (result == null && segmentLongStrip) {
+            // 分段失败/被抢占：登记可重试（原图保留），与 enhanceWithGpu 失败路径同口径。
+            EnhanceTimings.markInterrupted(pageIndex)
         }
         // 降噪产物只被本次增强消费（下游返回的都是新位图，见 enhanceWithGpu / 重采样），
         // 及时回收，避免大图滞留到 GC。仅当 src 是新位图（≠ input）且不是最终返回对象时回收。
@@ -380,7 +417,8 @@ object MihonSyEnhancer {
         }
         if (src !== input && (result == null || result !== src)) src.recycle()
         // 只在结果确实是新对象时才缩（避免误 recycle 调用方仍在用的 input）。
-        val capped = if (result != null && result !== input) capOutputSize(result) else result
+        val capPixels = if (segmentLongStrip) MAX_SEGMENTED_OUTPUT_PIXELS else MAX_ENHANCE_OUTPUT_PIXELS
+        val capped = if (result != null && result !== input) capOutputSize(result, capPixels) else result
         onComplete?.invoke(
             capped != null && capped !== input,
             SystemClock.uptimeMillis() - start,
@@ -498,8 +536,40 @@ object MihonSyEnhancer {
     private fun exceedsOutputCap(input: Bitmap, mode: Int, preferences: ReaderPreferences): Boolean {
         val scale = scaleFor(mode, preferences)
         if (scale <= 1f) return false
-        val output = input.width.toDouble() * input.height.toDouble() * scale * scale
-        return output > MAX_ENHANCE_OUTPUT_PIXELS.toDouble()
+        return outputPixelsFor(input, mode, preferences) > MAX_ENHANCE_OUTPUT_PIXELS.toDouble()
+    }
+
+    /** [input] 经当前档位放大后的整图输出像素总量（用于 MP 门与分段上限判定）。 */
+    private fun outputPixelsFor(input: Bitmap, mode: Int, preferences: ReaderPreferences): Double {
+        val scale = scaleFor(mode, preferences)
+        return input.width.toDouble() * input.height.toDouble() * scale * scale
+    }
+
+    /**
+     * Komiho (2026-12-29): 是否对这张图启用「超长条漫分段增强」路径。
+     *
+     * 条件全部满足才 true（任一不满足都回落到原有的整页 skip，行为与老版本一致）：
+     *  - AI 档（mode 5）——CPU 重采样档不参与；
+     *  - [ReaderPreferences.aiSegmentLongStrip] 开；
+     *  - 长条条漫（高/宽 > [TALL_STRIP_ASPECT]），普通页/页漫不走；
+     *  - 按模型实际 scale 计算的整图输出 ≤ [MAX_SEGMENTED_OUTPUT_PIXELS]（64MP）。
+     *
+     * 只在「整图输出超 36MP」时被调用，所以 ≤36MP 的图永远走原路径；本判断也不接触
+     * fit gate（那是解码侧 `skipAi` 的事）。
+     */
+    private fun canSegmentLongStrip(
+        input: Bitmap,
+        preferences: ReaderPreferences,
+    ): Boolean {
+        if (!preferences.aiSegmentLongStrip.get()) return false
+        if (input.width <= 0 || input.height <= 0) return false
+        if (input.height.toFloat() / input.width.toFloat() <= TALL_STRIP_ASPECT) return false
+        // 插件模型可能声明 scale=3（LiteRT 支持）：用实际 scale 算输出面积，避免按 2x 低估后
+        // 分配出超出 64MP 预算的最终位图。
+        val scale = resolveAiModel(preferences).scale
+        if (scale <= 1) return false
+        val pixels = input.width.toDouble() * input.height.toDouble() * scale * scale
+        return pixels <= MAX_SEGMENTED_OUTPUT_PIXELS.toDouble()
     }
 
     /**
@@ -517,17 +587,20 @@ object MihonSyEnhancer {
      *  - CPU 倍率档在同类条漫上会得到 2400×29781 ≈ 71MP / **286MB**，会被缩到 36MP/144MB
      *    —— 那才是真正需要拦住的极端情况。
      */
-    private fun capOutputSize(bitmap: Bitmap?): Bitmap? {
+    private fun capOutputSize(
+        bitmap: Bitmap?,
+        maxPixels: Long = MAX_ENHANCE_OUTPUT_PIXELS,
+    ): Bitmap? {
         if (bitmap == null || bitmap.isRecycled) return bitmap
         val pixels = bitmap.width.toLong() * bitmap.height.toLong()
-        if (pixels <= MAX_ENHANCE_OUTPUT_PIXELS) return bitmap
-        val factor = sqrt(MAX_ENHANCE_OUTPUT_PIXELS.toDouble() / pixels.toDouble()).toFloat()
+        if (pixels <= maxPixels) return bitmap
+        val factor = sqrt(maxPixels.toDouble() / pixels.toDouble()).toFloat()
         val width = maxOf(1, (bitmap.width * factor).roundToInt())
         val height = maxOf(1, (bitmap.height * factor).roundToInt())
         // 触发即记录：这是真正需要人工关注的极端情况，不能静默。
         logcat(LogPriority.WARN) {
             "Enhancement output cap: ${bitmap.width}x${bitmap.height} " +
-                "(${pixels / 1_000_000}MP) -> ${width}x$height"
+                "(${pixels / 1_000_000}MP) -> ${width}x$height (cap=${maxPixels / 1_000_000}MP)"
         }
         return try {
             val scaled = Bitmap.createScaledBitmap(bitmap, width, height, true)
@@ -576,6 +649,222 @@ object MihonSyEnhancer {
      */
     private fun needsGrayMask(preferences: ReaderPreferences): Boolean =
         resolveAiModel(preferences).backend == UpscaleModelSpec.Backend.QNN_HTP
+
+    /**
+     * Komiho (2026-12-29): 超长条漫分段增强。
+     *
+     * 触发条件见 [canSegmentLongStrip]。把源图按行切成若干段（段间重叠取
+     * max([MIN_SEGMENT_OVERLAP_ROWS], 2×模型 padding)），每段独立走
+     * clampGrayForAi（段级）→ [enhanceWithGpu] → neutralizeChroma（段级），再把去掉重叠后的
+     * 有效行 1:1 写进同一张最终位图。段级中间缓冲（灰度/中和数组、段输出位图）把峰值压到与
+     * 现有 36MP 整图路径同量级，而不是整图 52MP/64MP 直接跑。
+     *
+     * 防接缝/色差的一致性约束：
+     *  - 所有段锁定同一引擎（[Waifu2x.engineFor] 中途变化即丢弃整张结果回原图）；
+     *  - 重叠 ≥ 模型感受野两倍，段边缘只会落在被裁掉的行上；
+     *  - 任一段失败/被抢占都回收半成品并返回 null（调用方保持原图），绝不返回半增强结果；
+     *  - 面积回缩、capOutputSize 等整图后处理留给调用方在拼接完成后统一做。
+     */
+    private fun enhanceSegmentedStrip(
+        input: Bitmap,
+        preferences: ReaderPreferences,
+        sourceTag: String,
+        timing: Waifu2x.Timing?,
+        pageIndex: Int,
+    ): Bitmap? {
+        val width = input.width
+        val height = input.height
+        val model = resolveAiModel(preferences)
+        val outScale = model.scale.coerceAtLeast(1)
+        val outWidth = width * outScale
+        val outHeight = height * outScale
+        val modelPadding = model.padding
+        val overlap = maxOf(MIN_SEGMENT_OVERLAP_ROWS, modelPadding * 2)
+        val segBudgetH = maxOf(1, (MAX_SEGMENT_INPUT_PIXELS / width).toInt())
+        if (segBudgetH <= 2 * overlap + 1) {
+            // 模型 padding 大到装不下「保留区 + 两侧重叠」，宁可放弃增强也不能牺牲接缝。
+            logcat(LogPriority.WARN) {
+                "Segmented strip: segment budget $segBudgetH too small for overlap $overlap"
+            }
+            return null
+        }
+        // 中段输入高度 = keptH + 2×overlap，必须 ≤ segBudgetH。
+        val maxKeptH = segBudgetH - 2 * overlap
+        val plannedSegments = maxOf(1, (height + maxKeptH - 1) / maxKeptH)
+        val keptH = (height + plannedSegments - 1) / plannedSegments
+        val needGrayMask = needsGrayMask(preferences)
+        val copyPaint = Paint().apply {
+            isFilterBitmap = false
+            isAntiAlias = false
+            isDither = false
+        }
+        var finalBitmap: Bitmap? = null
+        val startMs = SystemClock.uptimeMillis()
+        var engine: Waifu2x.EngineKind? = null
+        var waitSum = 0L
+        var procSum = 0L
+        var pureSum = 0L
+        var pureValid = true
+        var retryLossSum = 0L
+        eu.kanade.tachiyomi.diagnostic.DiagLog.d(
+            "Waifu2xSegment",
+            "begin page=$pageIndex ${width}x$height -> ${outWidth}x$outHeight " +
+                "segments=$plannedSegments keptH=$keptH overlap=$overlap pad=$modelPadding " +
+                "grayMask=$needGrayMask from=${sourceTag.ifEmpty { "?" }}",
+        )
+        try {
+            val allocated = try {
+                Bitmap.createBitmap(outWidth, outHeight, Bitmap.Config.ARGB_8888)
+            } catch (t: Throwable) {
+                logcat(LogPriority.WARN, t) {
+                    "Segmented strip: final bitmap allocation failed (${outWidth}x$outHeight)"
+                }
+                null
+            }
+            if (allocated == null) {
+                eu.kanade.tachiyomi.diagnostic.DiagLog.w(
+                    "Waifu2xSegment",
+                    "page=$pageIndex abort reason=alloc-final",
+                )
+                return null
+            }
+            finalBitmap = allocated
+            val outputBitmap = allocated
+            var keepStart = 0
+            var segIndex = 0
+            while (keepStart < height) {
+                val keepEnd = minOf(height, keepStart + keptH)
+                val inStart = maxOf(0, keepStart - overlap)
+                val inEnd = minOf(height, keepEnd + overlap)
+                val inH = inEnd - inStart
+                val topTrim = keepStart - inStart
+                val keepRows = keepEnd - keepStart
+                val segStartMs = SystemClock.uptimeMillis()
+                var segSrc: Bitmap? = null
+                var segOut: Bitmap? = null
+                var segInputRef: Bitmap? = null
+                try {
+                    val created = try {
+                        Bitmap.createBitmap(width, inH, Bitmap.Config.ARGB_8888)
+                    } catch (t: Throwable) {
+                        logcat(LogPriority.WARN, t) {
+                            "Segmented strip: segment bitmap allocation failed"
+                        }
+                        null
+                    }
+                    if (created == null) {
+                        eu.kanade.tachiyomi.diagnostic.DiagLog.w(
+                            "Waifu2xSegment",
+                            "page=$pageIndex abort reason=alloc-seg index=$segIndex",
+                        )
+                        return null
+                    }
+                    segInputRef = created
+                    Canvas(created).drawBitmap(
+                        input,
+                        Rect(0, inStart, width, inEnd),
+                        Rect(0, 0, width, inH),
+                        copyPaint,
+                    )
+                    var source: Bitmap = created
+                    segSrc = created
+                    var mask: ByteArray? = null
+                    var maskWidth = width
+                    if (needGrayMask) {
+                        val clamped = clampGrayForAi(created)
+                        source = clamped.first
+                        segSrc = source
+                        clamped.second?.let {
+                            mask = it.first
+                            maskWidth = it.second
+                        }
+                    }
+                    val segTiming = Waifu2x.Timing()
+                    val raw = enhanceWithGpu(
+                        input = source,
+                        preferences = preferences,
+                        sourceTag = "$sourceTag-seg${segIndex + 1}/$plannedSegments",
+                        timing = segTiming,
+                        pageIndex = pageIndex,
+                    )
+                    if (raw == null || raw.isRecycled) {
+                        eu.kanade.tachiyomi.diagnostic.DiagLog.w(
+                            "Waifu2xSegment",
+                            "page=$pageIndex abort reason=infer-null index=$segIndex/$plannedSegments " +
+                                "rows=[$keepStart,$keepEnd) aborted=${Waifu2x.wasAborted(pageIndex)}",
+                        )
+                        return null
+                    }
+                    segOut = raw
+                    val segEngine = Waifu2x.engineFor(pageIndex)
+                    if (engine == null) {
+                        engine = segEngine
+                    } else if (engine != segEngine) {
+                        eu.kanade.tachiyomi.diagnostic.DiagLog.w(
+                            "Waifu2xSegment",
+                            "page=$pageIndex abort reason=engine-switch $engine->$segEngine " +
+                                "index=$segIndex",
+                        )
+                        return null
+                    }
+                    if (segTiming.waitMs >= 0) waitSum += segTiming.waitMs
+                    if (segTiming.procMs >= 0) procSum += segTiming.procMs
+                    if (segTiming.nativeInferenceMs >= 0) {
+                        pureSum += segTiming.nativeInferenceMs
+                    } else {
+                        pureValid = false
+                    }
+                    retryLossSum += segTiming.retryLossMs
+                    mask?.let { neutralizeChroma(raw, it, maskWidth) }
+                    // 1:1 整数拷贝有效行到最终位图（裁掉顶部重叠；输出坐标 = 源行 × outScale）。
+                    val dstTop = keepStart * outScale
+                    val srcTop = topTrim * outScale
+                    val copyRows = keepRows * outScale
+                    Canvas(outputBitmap).drawBitmap(
+                        raw,
+                        Rect(0, srcTop, outWidth, srcTop + copyRows),
+                        Rect(0, dstTop, outWidth, dstTop + copyRows),
+                        copyPaint,
+                    )
+                    eu.kanade.tachiyomi.diagnostic.DiagLog.d(
+                        "Waifu2xSegment",
+                        "page=$pageIndex seg=${segIndex + 1}/$plannedSegments " +
+                            "keep=[$keepStart,$keepEnd) in=[$inStart,$inEnd) " +
+                            "engine=$segEngine ms=${SystemClock.uptimeMillis() - segStartMs}",
+                    )
+                } finally {
+                    if (segOut != null && segOut !== segSrc && segOut !== segInputRef) segOut.recycle()
+                    if (segSrc != null && segSrc !== segInputRef) segSrc.recycle()
+                    if (segInputRef != null && segInputRef !== finalBitmap) segInputRef.recycle()
+                }
+                segIndex++
+                keepStart = keepEnd
+            }
+            timing?.let {
+                it.waitMs = waitSum
+                it.procMs = procSum
+                it.nativeInferenceMs = if (pureValid) pureSum else -1L
+                it.retryLossMs = retryLossSum
+            }
+            val result = outputBitmap
+            finalBitmap = null
+            eu.kanade.tachiyomi.diagnostic.DiagLog.d(
+                "Waifu2xSegment",
+                "done page=$pageIndex segments=$segIndex engine=$engine " +
+                    "totalMs=${SystemClock.uptimeMillis() - startMs} out=${outWidth}x$outHeight",
+            )
+            return result
+        } catch (t: Throwable) {
+            logcat(LogPriority.WARN, t) { "Segmented strip failed; keeping original" }
+            eu.kanade.tachiyomi.diagnostic.DiagLog.w(
+                "Waifu2xSegment",
+                "page=$pageIndex abort reason=exception ${t.javaClass.simpleName}",
+            )
+            return null
+        } finally {
+            finalBitmap?.recycle()
+        }
+    }
 
     /**
      * Komiho: GPU AI upscale branch — used when [ReaderPreferences.enhancementMode] is 5.
