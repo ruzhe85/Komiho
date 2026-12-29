@@ -1622,6 +1622,7 @@ class WebtoonViewer(
             val page = holder.boundPage() ?: continue
             val bitmap = holder.displayedBitmap()?.takeIf { !it.isRecycled } ?: continue
             synchronized(panelBitmapLock) {
+                holderSharedBitmaps += bitmap
                 if (!panelEnhancedCache.containsKey(page.index) &&
                     !panelRawCache.containsKey(page.index)
                 ) {

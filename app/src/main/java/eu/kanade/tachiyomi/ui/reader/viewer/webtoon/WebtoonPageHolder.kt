@@ -347,7 +347,11 @@ class WebtoonPageHolder(
             withUIContext {
                 frame.pageIndex = currentPage.index
                 frame.pageBackground = null
-                frame.setImage(BitmapDrawable(frame.resources, bitmap), imageConfig())
+                // 分镜收编的位图可能仍是本 holder 的 SSIV 正在显示的对象；
+                // 再 setImage 会让 SSIV 先 recycle 当前位图，导致退出分镜直接黑屏。
+                if (frame.displayedBitmap() !== bitmap) {
+                    frame.setImage(BitmapDrawable(frame.resources, bitmap), imageConfig())
+                }
                 frame.setKnownEnhanceStatus(viewer.panelEnhanceStatusForPage(currentPage.index))
                 if (bitmap.width > 0) {
                     val viewWidth = frame.width.takeIf { it > 0 }
