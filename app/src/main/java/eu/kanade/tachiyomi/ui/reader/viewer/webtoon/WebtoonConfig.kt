@@ -40,7 +40,7 @@ class WebtoonConfig(
 
     var zoomPropertyChangedListener: ((Boolean) -> Unit)? = null
 
-    var sidePadding = 0
+    var sidePadding = readerPreferences.webtoonSidePadding.get()
         private set
 
     var doubleTapZoom = true
