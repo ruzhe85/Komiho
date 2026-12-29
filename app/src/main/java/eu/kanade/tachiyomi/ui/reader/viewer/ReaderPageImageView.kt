@@ -254,7 +254,7 @@ open class ReaderPageImageView @JvmOverloads constructor(
         Injekt.get<ReaderPreferences>().enhancementMode.get() != 0
 
     private fun resolvedEnhanceStatus(): String? =
-        if (enhanceStatusEnabled()) enhanceStatusValue ?: "SKIP" else null
+        if (enhanceStatusEnabled()) enhanceStatusValue else null
 
     internal fun notifyEnhanceStatus() {
         onEnhanceStatusChanged?.invoke(resolvedEnhanceStatus())

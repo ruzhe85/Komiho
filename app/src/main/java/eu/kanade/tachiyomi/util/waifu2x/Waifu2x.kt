@@ -1069,6 +1069,7 @@ object Waifu2x {
             return false
         }
         clearLiteRtFailure(context, model.id)
+        recordLiteRtReady(context, model.id)
         return true
     }
 
@@ -1108,6 +1109,7 @@ object Waifu2x {
     }.getOrNull()
 
     private fun recordLiteRtFailure(context: Context, modelId: String, reason: String) {
+        runCatching { liteRtReadyFile(context, modelId).takeIf { it.exists() }?.delete() }
         runCatching {
             liteRtFailureFile(context, modelId)
                 .writeText(liteRtFailureKey(context) + "\n" + reason.replace('\n', ' ').take(500))
@@ -1116,6 +1118,27 @@ object Waifu2x {
 
     private fun clearLiteRtFailure(context: Context, modelId: String) {
         runCatching { liteRtFailureFile(context, modelId).takeIf { it.exists() }?.delete() }
+    }
+
+    private fun liteRtReadyFile(context: Context, modelId: String): File =
+        File(File(context.noBackupFilesDir, "mediatek-npu/$modelId").apply { mkdirs() }, "ready.txt")
+
+    private fun liteRtReadyKey(): String =
+        "${android.os.Build.FINGERPRINT}|${LiteRtNative.version().orEmpty()}|models=$MODEL_CACHE_VERSION"
+
+    private fun recordLiteRtReady(context: Context, modelId: String) {
+        runCatching { liteRtReadyFile(context, modelId).writeText(liteRtReadyKey()) }
+    }
+
+    /** 本环境下该 LiteRT 模型是否已成功编译/初始化过（缓存可直接复用，无需再次编译提示）。 */
+    fun isLiteRtModelReady(context: Context, model: UpscaleModelSpec): Boolean {
+        if (model.backend != UpscaleModelSpec.Backend.LITERT_NPU) return false
+        if (isInitialized && activeModel?.id == model.id) return true
+        return runCatching {
+            if (liteRtFailureReason(context, model.id) != null) return false
+            val file = liteRtReadyFile(context, model.id)
+            file.exists() && file.readText() == liteRtReadyKey()
+        }.getOrDefault(false)
     }
 
     /**
