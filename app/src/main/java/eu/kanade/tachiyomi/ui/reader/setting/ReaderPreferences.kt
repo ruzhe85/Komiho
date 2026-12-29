@@ -482,8 +482,9 @@ class ReaderPreferences(
      * Komiho (2026-12-29): 超长条漫分段增强（绕开 36MP 整图输出门）。
      *
      * 默认关。开启后，**仅**当 AI 档（mode 5）、长条条漫（高/宽 > 2.5）、整图 2x 输出
-     * 超过 36MP 输出门但不超过 64MP 时，按段喂引擎再写回同一张最终位图（见
-     * `MihonSyEnhancer` 的分段增强分支）；普通页与未超限的条漫完全走原路径。只解锁 MP
+     * 超过 36MP 输出门但不超过 64MP 时，按段喂引擎后拼回并按 36MP 做整图回缩（最终位图
+     * 过大超过 Android 硬件 Canvas 单张位图绘制上限会崩溃，见 `MihonSyEnhancer` 的分段
+     * 增强分支）；普通页与未超限条漫完全走原路径。只解锁 MP
      * 输出门，不绕过解码侧 fit gate（r≤1 仍需 [aiBypassFitGate]）。变更进 [enhancementCacheKey] 指纹。
      */
     val aiSegmentLongStrip: Preference<Boolean> = preferenceStore.getBoolean("pref_ai_segment_long_strip", false)

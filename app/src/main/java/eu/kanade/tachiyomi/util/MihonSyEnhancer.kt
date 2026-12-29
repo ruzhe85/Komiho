@@ -51,13 +51,19 @@ object MihonSyEnhancer {
     private const val MAX_ENHANCE_OUTPUT_PIXELS = 36_000_000L
 
     /**
-     * Komiho (2026-12-29): 超长条漫分段增强的整图输出上限（64MP ≈ 256MB ARGB_8888）。
+     * Komiho (2026-12-29): 超长条漫分段增强的可处理输出上限（64MP ≈ 256MB ARGB_8888）。
      *
      * 仅当 [ReaderPreferences.aiSegmentLongStrip] 开启、AI 档、长条条漫、整图 2x 输出超过
      * [MAX_ENHANCE_OUTPUT_PIXELS] 但不超过本值时生效（见 [canSegmentLongStrip]）。每段输出
-     * 仍 ≤12MP 级（受 [MAX_SEGMENT_INPUT_PIXELS] 约束），灰度/中和等中间缓冲按段分配，所以
-     * 整图 64MP 的峰值与 36MP 整图路径同量级（约 360–420MB @1280×10240），而不是整图 52MP
-     * 直接跑的 450–520MB。普通页与未超限条漫不受影响，仍按 36MP 收口。
+     * 仍 ≤12MP 级（受 [MAX_SEGMENT_INPUT_PIXELS] 约束），灰度/中和等中间缓冲按段分配。
+     *
+     * ⚠️ 这**不是**最终位图的尺寸上限：Android 硬件加速 Canvas（RecordingCanvas）对单张
+     * 软件位图有硬性绘制上限（`max(ro.hwui.max_texture_allocation_size, 默认 100/150MB)`），
+     * 实测 Android 17 上 52MP = 200MB 位图在条漫分镜浮层 `drawBitmap` 直接抛
+     * `Canvas: trying to draw too large(209715200bytes) bitmap` 崩溃。所以拼接完成后仍由
+     * [capOutputSize] 按 [MAX_ENHANCE_OUTPUT_PIXELS]（36MP ≈ 144MB，已由 36MP 条漫页验证
+     * 可绘制）做一次整图回缩（条漫线稿/平涂基本无摩尔纹，普通双线性即可），AI 增强仍然生效，
+     * 只是最终位图不再是 52MP。普通页与未超限条漫不受影响，仍按 36MP 收口。
      */
     private const val MAX_SEGMENTED_OUTPUT_PIXELS = 64_000_000L
 
@@ -417,8 +423,14 @@ object MihonSyEnhancer {
         }
         if (src !== input && (result == null || result !== src)) src.recycle()
         // 只在结果确实是新对象时才缩（避免误 recycle 调用方仍在用的 input）。
-        val capPixels = if (segmentLongStrip) MAX_SEGMENTED_OUTPUT_PIXELS else MAX_ENHANCE_OUTPUT_PIXELS
-        val capped = if (result != null && result !== input) capOutputSize(result, capPixels) else result
+        // 分段路径拼出的 >36MP 位图同样要按 36MP 收口：再大就超过 Android 硬件 Canvas 的
+        // 单张位图绘制上限（见 MAX_SEGMENTED_OUTPUT_PIXELS 注释）。条漫是线稿/平涂，
+        // 回缩比例也温和（~0.83x），普通双线性即可，不需要反摩尔纹的 Gaussian 核。
+        val capped = if (result != null && result !== input) {
+            capOutputSize(result, MAX_ENHANCE_OUTPUT_PIXELS)
+        } else {
+            result
+        }
         onComplete?.invoke(
             capped != null && capped !== input,
             SystemClock.uptimeMillis() - start,
@@ -663,7 +675,8 @@ object MihonSyEnhancer {
      *  - 所有段锁定同一引擎（[Waifu2x.engineFor] 中途变化即丢弃整张结果回原图）；
      *  - 重叠 ≥ 模型感受野两倍，段边缘只会落在被裁掉的行上；
      *  - 任一段失败/被抢占都回收半成品并返回 null（调用方保持原图），绝不返回半增强结果；
-     *  - 面积回缩、capOutputSize 等整图后处理留给调用方在拼接完成后统一做。
+     *  - 面积回缩、capOutputSize 等整图后处理留给调用方在拼接完成后统一做（最终位图会按
+     *    36MP 收口：超过 Android 硬件 Canvas 单张位图绘制上限的 200MB 位图会直接崩溃）。
      */
     private fun enhanceSegmentedStrip(
         input: Bitmap,
