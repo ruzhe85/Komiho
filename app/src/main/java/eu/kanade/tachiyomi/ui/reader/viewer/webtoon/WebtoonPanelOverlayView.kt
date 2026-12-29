@@ -157,6 +157,15 @@ internal class WebtoonPanelOverlayView(context: Context) : View(context) {
     val hasDisplayContent: Boolean
         get() = visibility == VISIBLE && !loading && transitionContent == null && slices.isNotEmpty()
 
+    /** 当前分镜内的纵向滚动位置，供退出/重进分镜恢复同一阅读位置。 */
+    val panelScrollY: Float
+        get() = scrollY
+
+    fun restoreScrollY(px: Float) {
+        scrollY = px.coerceIn(0f, maxScroll())
+        invalidate()
+    }
+
     fun showTransition(content: WebtoonPanelTransitionContent) {
         cancelScrollAnimation()
         finishTransition()

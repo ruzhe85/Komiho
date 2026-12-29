@@ -150,6 +150,9 @@ class WebtoonViewer(
     private val panelEnhanceStatusByPage = HashMap<Int, String>()
     @Volatile
     private var panelTransitionActive = false
+    /** 退出分镜时记住的分镜标识与格内滚动，供再次进入时回到同一位置。 */
+    private var lastPanelAnchor: PanelAnchorState? = null
+    private var pendingPanelScrollY: Float? = null
     private val panelDeferredRecycles = ArrayList<Bitmap>()
 
     /**
@@ -589,6 +592,15 @@ class WebtoonViewer(
         if (enabled == panelModeActive) return
         if (!enabled) {
             val anchor = panelExitAnchor()
+            panels.getOrNull(currentPanelIndex)?.let { panel ->
+                panelPages.getOrNull(panel.startPageIndex)?.let { page ->
+                    lastPanelAnchor = PanelAnchorState(
+                        page = page,
+                        top = panel.slices.firstOrNull()?.top ?: 0f,
+                        scrollY = panelOverlay.panelScrollY,
+                    )
+                }
+            }
             stopPanelMode(handOffEnhanced = true)
             restorePanelExitAnchor(anchor)
             return
@@ -601,13 +613,15 @@ class WebtoonViewer(
         val pages = anchorPage.chapter.pages ?: return
         val currentIndex = pages.indexOf(anchorPage).takeIf { it >= 0 } ?: 0
         val startFraction = if (viewportAnchor?.page === anchorPage) viewportAnchor.fraction else 0f
-        startPanelMode(pages, currentIndex, startFraction)
+        val restoreAnchor = lastPanelAnchor?.takeIf { it.page in pages }
+        startPanelMode(pages, currentIndex, startFraction, restoreAnchor)
     }
 
     private fun startPanelMode(
         pages: List<ReaderPage>,
         currentIndex: Int,
         startFraction: Float = 0f,
+        restoreAnchor: PanelAnchorState? = null,
     ) {
         panelPages.clear()
         panelPages.addAll(pages)
@@ -664,7 +678,15 @@ class WebtoonViewer(
                     readerPreferences.webtoonPanelReading.set(false)
                     return@withUIContext
                 }
-                val target = findPanelTargetAt(currentIndex, startFraction)
+                val restoredIndex = restoreAnchor?.let { anchor ->
+                    val anchorPageIndex = pages.indexOf(anchor.page)
+                    panels.indexOfFirst { panel ->
+                        panel.startPageIndex == anchorPageIndex &&
+                            kotlin.math.abs((panel.slices.firstOrNull()?.top ?: 0f) - anchor.top) < 0.002f
+                    }.takeIf { it >= 0 }
+                }
+                pendingPanelScrollY = if (restoredIndex != null) restoreAnchor?.scrollY else null
+                val target = restoredIndex ?: findPanelTargetAt(currentIndex, startFraction)
                 showWebtoonPanel(target)
             }
         }
@@ -771,6 +793,7 @@ class WebtoonViewer(
                 durationMs = if (direction != 0) duration else 0,
                 style = style,
             )
+            applyPendingPanelScrollY()
             updatePanelEnhanceStatus(panel)
             notifyPanelPageLoaded(panel)
             trimPanelCachesForPanel(panel)
@@ -808,6 +831,7 @@ class WebtoonViewer(
                 // 原图解码期间后台超分可能已经完成，显示前再取一次缓存里的最新结果。
                 val finalRender = buildPanelRenderFromCache(panel) ?: render
                 panelTransitionActive = panelOverlay.showPanel(finalRender)
+                applyPendingPanelScrollY()
                 updatePanelEnhanceStatus(panel)
                 notifyPanelPageLoaded(panel)
                 trimPanelCachesForPanel(panel)
@@ -815,6 +839,13 @@ class WebtoonViewer(
             }
         }
         maybePrefetchPanelRange()
+    }
+
+    private fun applyPendingPanelScrollY() {
+        pendingPanelScrollY?.let { scrollY ->
+            pendingPanelScrollY = null
+            panelOverlay.restoreScrollY(scrollY)
+        }
     }
 
     /** 条漫分镜动画独立于标准条漫：平移/覆盖复用页漫 400ms 缓动，缓出沿用条漫缓出曲线。 */
@@ -1572,8 +1603,28 @@ class WebtoonViewer(
             val page = holder.boundPage()
             val bitmap = holder.displayedBitmap()
             if (page != null && bitmap != null) {
+                val alreadyEnhanced = readerPreferences.enhancementMode.get() != 0 && !page.skipEnhance
                 synchronized(panelBitmapLock) {
                     holderSharedBitmaps += bitmap
+                    // holder 显示的已是最终（超分）图时进超分槽，避免分镜内再跑一次 NPU。
+                    if (alreadyEnhanced) panelEnhancedCache[page.index] = bitmap
+                    else panelRawCache[page.index] = bitmap
+                }
+            }
+        }
+    }
+
+    /** 退出分镜前补齐当前在屏页的位图，避免位置恢复后新露出的页再跑一次 NPU。 */
+    private fun collectVisibleHolderBitmapsForExit() {
+        for (i in 0 until recycler.childCount) {
+            val child = recycler.getChildAt(i) ?: continue
+            val holder = recycler.getChildViewHolder(child) as? WebtoonPageHolder ?: continue
+            val page = holder.boundPage() ?: continue
+            val bitmap = holder.displayedBitmap()?.takeIf { !it.isRecycled } ?: continue
+            synchronized(panelBitmapLock) {
+                if (!panelEnhancedCache.containsKey(page.index) &&
+                    !panelRawCache.containsKey(page.index)
+                ) {
                     panelRawCache[page.index] = bitmap
                 }
             }
@@ -1594,6 +1645,12 @@ class WebtoonViewer(
         val page: ReaderPage,
         val topFraction: Float,
         val fallbackOffset: Int,
+    )
+
+    private data class PanelAnchorState(
+        val page: ReaderPage,
+        val top: Float,
+        val scrollY: Float,
     )
 
     /** 仅当 ViewHolder 当前绑定的确实是目标页时才采用其真实高度，避免 adapter 变化后取到旧页高度。 */
@@ -1672,7 +1729,6 @@ class WebtoonViewer(
         panelPreloadRequestedChapter = null
         panelChapterBreaks.clear()
         panelTransitionPage = null
-        panelEnhanceStatusByPage.clear()
         activity.viewModel.setPanelModeActive(false)
         frame.interactEnabled = true
         recycler.suppressLayout(false)
@@ -1683,6 +1739,7 @@ class WebtoonViewer(
         panelLoadJob?.cancel()
         panelLoadJob = null
         panelOverlay.hide()
+        if (handOffEnhanced) collectVisibleHolderBitmapsForExit()
         closePanelBitmapCache(handOffEnhanced)
         panels = emptyList()
         panelProfiles.clear()
