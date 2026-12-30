@@ -1037,6 +1037,8 @@ private fun KomgaMainScreen(
     // 离开组合，状态放 tab 内就跟着丢，返回书架总是回到顶部。
     val libraryShelfListState = rememberLazyListState()
     val libraryShelfGridState = rememberLazyGridState()
+    // Komiho: Home tab 的滚动状态同样挂在主界面级，避免切 tab / 重组时丢失。
+    val homeListState = rememberLazyListState()
     // Komga 连接状态跟随 onResume 复查（从 KomgaConnectActivity 添加完返回时生效）。
     LaunchedEffect(refreshTick) { komgaConnected = prefs.hasConnection() }
     // M3.12: search collapsed to an icon in the title row; expands the field.
@@ -1430,6 +1432,7 @@ private fun KomgaMainScreen(
                         client = client,
                         refreshTick = refreshTick,
                         homeRefresh = homeRefresh,
+                        listState = homeListState,
                     ) { seriesId ->
                         context.startActivity(Intent(context, KomgaSeriesActivity::class.java).putExtra("seriesId", seriesId))
                     }
@@ -1711,6 +1714,8 @@ private fun HomeTab(
     client: KomgaApiClient,
     refreshTick: Int,
     homeRefresh: Int,
+    // Komiho: 滚动状态由主界面持有，避免切 tab / 重组时丢失。
+    listState: LazyListState = rememberLazyListState(),
     onSeriesClick: (String) -> Unit,
 ) {
     val context = LocalContext.current
@@ -1770,27 +1775,34 @@ private fun HomeTab(
 
     LaunchedEffect(Unit, refreshTick, homeRefresh) { loadAll() }
 
+    // Komiho: 从系列详情返回时 onResume 会触发 refreshTick++ 重载；若此时把列表换成
+    // 进度圈，LazyColumn 会离开组合并回到顶部。仅首次加载（尚无数据）显示进度圈，
+    // 后续刷新保留已有内容，滚动位置自然保持。
+    val hasData = inProgress.isNotEmpty() || recentSeries.isNotEmpty() || addedSeries.isNotEmpty() ||
+        addedBooks.isNotEmpty() || readBooks.isNotEmpty()
+    val showFullLoading = loading && !hasData
+
     // Search is hosted at the screen level (title-row icon), not per tab.
     Box(Modifier.fillMaxSize()) {
         when {
-            loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            showFullLoading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 CombinedCircularProgressIndicator(progress = { 0f }, reducedMotion = EinkMotion.isAnimationOff)
             }
-                error != null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                error != null && !hasData -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         Text(error ?: "", color = MaterialTheme.colorScheme.error)
                         Spacer(Modifier.height(12.dp))
                         TextButton(onClick = { scope.launch { loadAll() } }) { Text(composeStringResource(R.string.retry)) }
                     }
                 }
-                inProgress.isEmpty() && recentSeries.isEmpty() && addedSeries.isEmpty() &&
-                    addedBooks.isEmpty() && readBooks.isEmpty() -> Box(
+                !hasData -> Box(
                     Modifier.fillMaxSize(),
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(composeStringResource(R.string.no_series))
                 }
                 else -> LazyColumn(
+                    state = listState,
                     contentPadding = PaddingValues(vertical = 8.dp),
                     modifier = Modifier.fillMaxSize(),
                 ) {
@@ -2790,6 +2802,9 @@ private fun LibraryTab(
 
     LaunchedEffect(selectedLibraryId, readFilter, sort, refreshTick, filterType, filterValue) { reload() }
 
+    // Komiho: 与 HomeTab 同理，从系列详情返回触发的刷新不卸载列表，保住书架滚动位置。
+    val showFullLoading = loading && series.isEmpty()
+
     // Series-level date-read sort uses the Komga series property `readDate` (not the book-level
     // `readProgress.readDate`, which the series endpoint does not recognise and silently ignores).
     val sortedSeries = series
@@ -2863,10 +2878,10 @@ private fun LibraryTab(
         // ShelfOptionsMenu); the shelf body just renders the results.
         val shelfModifier = if (inSelection) Modifier.weight(1f) else Modifier.fillMaxSize()
         when {
-            loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            showFullLoading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 CombinedCircularProgressIndicator(progress = { 0f }, reducedMotion = EinkMotion.isAnimationOff)
             }
-            error != null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            error != null && series.isEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     Text(error ?: "", color = MaterialTheme.colorScheme.error)
                     Spacer(Modifier.height(12.dp))
