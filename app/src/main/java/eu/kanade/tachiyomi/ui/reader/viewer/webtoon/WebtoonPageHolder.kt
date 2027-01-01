@@ -390,6 +390,16 @@ class WebtoonPageHolder(
             panelNeedsRefresh = true
             return
         }
+        // Komiho (2027-01-02): 分镜补算仍在跑这一页时不重复起 Coil（否则同一页双份 NPU）；
+        // 等补算完成由 viewer 回调 refreshAfterPanelMode(force=true) 取 handoff 结果。
+        if (viewer.isPanelDecodeInFlight(currentPage)) {
+            eu.kanade.tachiyomi.diagnostic.DiagLog.d(
+                KOMIHA_WEBTOON_TAG,
+                "page=${currentPage.index} defer reason=panel-decode-inflight " +
+                    "id=${System.identityHashCode(this)}",
+            )
+            return
+        }
         val preferences = Injekt.get<ReaderPreferences>()
         val enhancementMode = preferences.enhancementMode.get()
         val enhancementKey = preferences.enhancementCacheKey()

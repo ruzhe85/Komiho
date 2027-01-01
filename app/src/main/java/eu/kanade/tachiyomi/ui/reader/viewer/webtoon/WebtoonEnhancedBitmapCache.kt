@@ -29,8 +29,13 @@ class WebtoonEnhancedBitmapCache(
         val fingerprint: String,
     )
 
+    private data class Entry(
+        val bitmap: Bitmap,
+        val size: Long,
+    )
+
     private val lock = Any()
-    private val map = LinkedHashMap<Key, Bitmap>(8, 0.75f, true)
+    private val map = LinkedHashMap<Key, Entry>(8, 0.75f, true)
     private var bytes = 0L
     private var currentFingerprint: String? = null
 
@@ -41,20 +46,28 @@ class WebtoonEnhancedBitmapCache(
     fun get(page: ReaderPage, viewW: Int, viewH: Int, fingerprint: String): Bitmap? =
         synchronized(lock) {
             syncFingerprintLocked(fingerprint)
-            val bitmap = map[Key(page, viewW, viewH, fingerprint)]
+            val key = Key(page, viewW, viewH, fingerprint)
+            val entry = map[key]
+            val bitmap = entry?.bitmap
             if (bitmap != null && !bitmap.isRecycled) {
                 hits++
                 bitmap
             } else {
-                if (bitmap != null) {
-                    // 被外部回收（理论上不该发生）：移除死条目
-                    map.remove(Key(page, viewW, viewH, fingerprint))
-                    bytes -= bitmap.byteCount.coerceAtLeast(0).toLong()
+                if (entry != null) {
+                    // 被外部回收（理论上不该发生）：移除死条目，按入缓存时记录的字节数扣账
+                    // （recycled bitmap 的 byteCount 会变 0，不能现取，否则 bytes 永久虚高）。
+                    map.remove(key)
+                    bytes -= entry.size
                 }
                 misses++
                 null
             }
         }
+
+    /** 该位图是否仍被本缓存引用（分镜侧显式回收前查一次，避免回收掉缓存仍在引用的位图）。 */
+    fun contains(bitmap: Bitmap): Boolean = synchronized(lock) {
+        map.values.any { it.bitmap === bitmap }
+    }
 
     fun put(page: ReaderPage, viewW: Int, viewH: Int, fingerprint: String, bitmap: Bitmap) {
         if (bitmap.isRecycled) return
@@ -65,15 +78,15 @@ class WebtoonEnhancedBitmapCache(
             syncFingerprintLocked(fingerprint)
             val key = Key(page, viewW, viewH, fingerprint)
             map.remove(key)?.let { old ->
-                if (!old.isRecycled) bytes -= old.byteCount.coerceAtLeast(0).toLong()
+                bytes -= old.size
             }
-            map[key] = bitmap
+            map[key] = Entry(bitmap, size)
             bytes += size
             val iterator = map.entries.iterator()
             while (bytes > budgetBytes && iterator.hasNext()) {
                 val entry = iterator.next()
                 iterator.remove()
-                if (!entry.value.isRecycled) bytes -= entry.value.byteCount.coerceAtLeast(0).toLong()
+                bytes -= entry.value.size
                 evictions++
             }
         }
@@ -110,9 +123,7 @@ class WebtoonEnhancedBitmapCache(
                     while (bytes > target && iterator.hasNext()) {
                         val entry = iterator.next()
                         iterator.remove()
-                        if (!entry.value.isRecycled) {
-                            bytes -= entry.value.byteCount.coerceAtLeast(0).toLong()
-                        }
+                        bytes -= entry.value.size
                         evictions++
                     }
                 }
