@@ -576,6 +576,20 @@ class WebtoonPageHolder(
                 panelNeedsRefresh = true
                 return
             }
+            // Komiho (2027-01-02): IO 读流期间分镜补算可能刚起跑/刚落成 —— 交图前再确认一次，
+            // 避免同一页与分镜补算各跑一遍推理，或错过已落地的 handoff 结果。
+            if (viewer.isPanelDecodeInFlight(currentPage)) {
+                eu.kanade.tachiyomi.diagnostic.DiagLog.d(
+                    KOMIHA_WEBTOON_TAG,
+                    "page=${currentPage.index} defer reason=panel-decode-inflight-after-io " +
+                        "id=${System.identityHashCode(this)}",
+                )
+                return
+            }
+            if (viewer.hasPanelHandoff(currentPage)) {
+                setImage()
+                return
+            }
             withUIContext {
                 // Komiho 诊断：条漫页号（条漫不走 PagerPreparedCache，来源只会是 holder）。
                 frame.pageIndex = page?.index ?: -1

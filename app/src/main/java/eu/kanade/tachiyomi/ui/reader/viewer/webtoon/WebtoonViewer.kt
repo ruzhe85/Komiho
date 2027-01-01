@@ -1600,6 +1600,12 @@ class WebtoonViewer(
         if (panelChunkCache.containsKey(pageIndex)) return
         if (synchronized(panelBitmapLock) { panelEnhancedCache[pageIndex]?.isRecycled == false }) return
         val page = panelPages.getOrNull(pageIndex) ?: return
+        // 0) 上一会话/收尾 worker 落下的 handoff 结果先收编：退出重进后旧 worker 才完成补算时，
+        //    新会话 worker 之前只看 panel 缓存，会忽略 handoff 并把同一页再推理一遍。
+        if (adoptPanelHandoffForPage(pageIndex, page)) {
+            refreshCurrentPanelAfterEnhance(pageIndex)
+            return
+        }
         // 1) holder 已有终态就收编；在途解码等回调，不另起推理。
         //    只收编到原图占位不算完成 —— 继续走补算，不能让原图占位把该页卡在未增强状态。
         holderForPage(page)?.let { holder ->
@@ -1674,6 +1680,7 @@ class WebtoonViewer(
                         panelEnhanceStatusByPage[currentIndex] = panelEnhanceStatusText(result)
                     }
                     refreshCurrentPanelAfterEnhance(currentIndex)
+                    notifyHoldersOfPanelResult(page)
                     handled = true
                 }
             }
@@ -1699,6 +1706,7 @@ class WebtoonViewer(
                     trimPanelBitmapCache(panelEnhancedCache, PANEL_ENHANCED_CACHE_LIMIT, keep)
                     evictRawForEnhancedPages()
                     refreshCurrentPanelAfterEnhance(currentIndex)
+                    notifyHoldersOfPanelResult(page)
                     handled = true
                 }
             }
@@ -1751,12 +1759,27 @@ class WebtoonViewer(
             }
         }
         // 退出分镜瞬间被 defer 的 holder 还在等这一页的结果：落地后立刻刷新它（会取走 handoff 显示）。
+        notifyHoldersOfPanelResult(page)
+    }
+
+    /**
+     * 补算结果落地后唤醒绑定该页的 holder：正常阅读下直接消费 handoff；若分镜又已进入，
+     * setImage 会置 panelNeedsRefresh，保证下次退出时一定会重渲染（不依赖该页还在分镜缓存里）。
+     */
+    private fun notifyHoldersOfPanelResult(page: ReaderPage) {
         val holders = adapter.pageHoldersSnapshot().filter { it.boundPage() === page }
         holders.forEach { it.refreshAfterPanelMode(force = true) }
     }
 
     /** 分镜补算是否仍在跑该页（退出分镜瞬间 holder 据此让路，避免同一页再起一次推理）。 */
     fun isPanelDecodeInFlight(page: ReaderPage): Boolean = panelDecodingPages.contains(page)
+
+    /** 该页是否有尚未消费的分镜 handoff 结果（块列表或未回收位图）。 */
+    fun hasPanelHandoff(page: ReaderPage): Boolean {
+        if (panelHandoffStrips.containsKey(page)) return true
+        val b = synchronized(panelBitmapLock) { panelHandoffBitmaps[page] }
+        return b != null && !b.isRecycled
+    }
 
     private fun holderForPage(page: ReaderPage): WebtoonPageHolder? =
         adapter.pageHoldersSnapshot().firstOrNull { it.boundPage() === page }
@@ -1765,6 +1788,50 @@ class WebtoonViewer(
     private fun hasEnhancedPanelResult(pageIndex: Int): Boolean =
         panelChunkCache.containsKey(pageIndex) ||
             synchronized(panelBitmapLock) { panelEnhancedCache[pageIndex]?.isRecycled == false }
+
+    /**
+     * Komiho (2027-01-02): 把 handoff 里该页的结果收编进当前分镜会话缓存。
+     * 返回 true = 已有增强终态（块列表/增强位图）；仅原图占位时放入原图槽并返回 false 继续补算。
+     */
+    private fun adoptPanelHandoffForPage(pageIndex: Int, page: ReaderPage): Boolean {
+        val open = synchronized(panelBitmapLock) { panelBitmapCacheOpen }
+        if (!open) return false
+        val strip = panelHandoffStrips.remove(page)
+        if (strip != null) {
+            synchronized(panelBitmapLock) {
+                if (panelBitmapCacheOpen) {
+                    if (panelChunkCache.size > 16) panelChunkCache.clear()
+                    panelChunkCache[pageIndex] = strip
+                }
+            }
+            if (panelEnhanceStatusEnabled()) panelEnhanceStatusByPage[pageIndex] = "OK"
+            return true
+        }
+        var bitmap: Bitmap? = null
+        var enhanced = false
+        synchronized(panelBitmapLock) {
+            val b = panelHandoffBitmaps.remove(page)
+            if (b != null && !b.isRecycled) {
+                bitmap = b
+                enhanced = page in panelHandoffEnhancedPages
+            }
+            panelHandoffEnhancedPages.remove(page)
+        }
+        val bmp = bitmap ?: return false
+        synchronized(panelBitmapLock) {
+            if (!panelBitmapCacheOpen) return false
+            holderSharedBitmaps += bmp
+            if (enhanced) {
+                panelEnhancedCache[pageIndex] = bmp
+            } else if (!panelRawCache.containsKey(pageIndex)) {
+                panelRawCache[pageIndex] = bmp
+            }
+        }
+        if (panelEnhanceStatusEnabled()) {
+            panelEnhanceStatusByPage[pageIndex] = if (enhanced) "OK" else "SKIP"
+        }
+        return enhanced
+    }
 
     private fun panelCacheBucket(): Pair<Int, Int> {
         val w = recycler.width.takeIf { it > 0 }

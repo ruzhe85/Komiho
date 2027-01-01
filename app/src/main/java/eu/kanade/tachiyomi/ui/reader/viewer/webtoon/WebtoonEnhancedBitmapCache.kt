@@ -58,6 +58,10 @@ class WebtoonEnhancedBitmapCache(
                     // （recycled bitmap 的 byteCount 会变 0，不能现取，否则 bytes 永久虚高）。
                     map.remove(key)
                     bytes -= entry.size
+                    eu.kanade.tachiyomi.diagnostic.DiagLog.w(
+                        "WebtoonEbc",
+                        "dead entry removed page=${key.page.index} size=${entry.size} bytes=$bytes",
+                    )
                 }
                 misses++
                 null
