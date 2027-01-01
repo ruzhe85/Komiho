@@ -216,24 +216,42 @@ class WebtoonPageHolder(
         // 后重绑可直接命中（免 Coil 重解码 + 重增强）。失败/未增强不写。
         frame.onDecodeCompleted = { enhanced, aborted ->
             val p = page
+            if (p != null && enhanced && !aborted && renderedPage === p) {
+                val bucket = viewBucket()
+                if (frame.isChunkDisplay) {
+                    // Komiho (2027-01-02): P4 —— 分块结果整页入 ebc（键含分块类别），滚出重进命中
+                    // 直接显示块列表，不再重跑 5 段 NPU。分镜期间也写：P4 已保证共享位图不被
+                    // SSIV/持有方提前 recycle（cachedBitmap + ebc contains 守卫），写入安全。
+                    frame.panelStrip?.let { strip ->
+                        viewer.enhancedBitmapCache.putChunks(
+                            p,
+                            bucket.first,
+                            bucket.second,
+                            renderedEnhancementKey,
+                            strip,
+                        )
+                    }
+                } else {
+                    // Komiho (2027-01-01): P1#4 —— Coil 解码成功且为终态图时写进增强缓存，滚出 view cache
+                    // 后重绑可直接命中（免 Coil 重解码 + 重增强）。失败/未增强不写。
+                    val bmp = frame.displayedBitmap()
+                    if (bmp != null && !bmp.isRecycled) {
+                        viewer.enhancedBitmapCache.put(
+                            p,
+                            bucket.first,
+                            bucket.second,
+                            renderedEnhancementKey,
+                            bmp,
+                        )
+                    }
+                }
+            }
             if (p != null && viewer.isPanelModeActive) {
                 // Komiho (2027-01-02): 分镜期间 holder 的在途解码落地 —— 交给分镜收编进缓存
-                // （分镜自身不跑 NPU）；不写 ebc，避免与分镜缓存共享同一张位图产生双重回收。
+                // （分镜自身不跑 NPU）。
                 viewer.onHolderDecodeCompletedDuringPanel(p, this)
-            } else if (p != null && enhanced && !aborted && renderedPage === p && !frame.isChunkDisplay) {
-                // Komiho (2027-01-01): P1#4 —— Coil 解码成功且为终态图时写进增强缓存，滚出 view cache
-                // 后重绑可直接命中（免 Coil 重解码 + 重增强）。失败/未增强不写。
-                val bmp = frame.displayedBitmap()
-                if (bmp != null && !bmp.isRecycled) {
-                    val bucket = viewBucket()
-                    viewer.enhancedBitmapCache.put(
-                        p,
-                        bucket.first,
-                        bucket.second,
-                        renderedEnhancementKey,
-                        bmp,
-                    )
-                }
+            } else if (p != null && enhanced && !aborted && renderedPage === p) {
+                viewer.onHolderResultReady()
             }
         }
     }
@@ -490,6 +508,37 @@ class WebtoonPageHolder(
         // 免掉完整 Coil 重解码 + 重增强（基线：22 页 39 次推理，17 次重复）。
         // 键含视图尺寸桶与 enhancementCacheKey：旋转/分屏/改设置后键不同，不会复用到错尺寸位图。
         val vb = viewBucket()
+        // Komiho (2027-01-02): P4 —— 分块列表命中：直接恢复块列表显示，不重跑 NPU。
+        viewer.enhancedBitmapCache.getChunks(currentPage, vb.first, vb.second, enhancementKey)
+            ?.let { strip ->
+                displayedEnhancedOverride = true
+                withUIContext {
+                    frame.pageIndex = currentPage.index
+                    frame.pageBackground = null
+                    frame.setChunks(strip)
+                    frame.setKnownEnhanceStatus("OK")
+                    val viewWidth = frame.width.takeIf { it > 0 }
+                        ?: frame.context.resources.displayMetrics.widthPixels
+                    val height = frame.chunkDisplayHeight(viewWidth)
+                    frame.layoutParams?.let { lp ->
+                        if (height > 0 && lp.height != height) {
+                            lp.height = height
+                            frame.requestLayout()
+                        }
+                    }
+                    removeErrorLayout()
+                    frame.onImageLoaded()
+                }
+                renderedPage = currentPage
+                renderedEnhancementMode = enhancementMode
+                renderedEnhancementKey = enhancementKey
+                eu.kanade.tachiyomi.diagnostic.DiagLog.d(
+                    KOMIHA_WEBTOON_TAG,
+                    "render page=${currentPage.index} source=enhanced-chunks " +
+                        "id=${System.identityHashCode(this)}",
+                )
+                return
+            }
         viewer.enhancedBitmapCache.get(currentPage, vb.first, vb.second, enhancementKey)
             ?.takeIf { !it.isRecycled }?.let { cached ->
                 displayedEnhancedOverride = true

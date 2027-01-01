@@ -56,6 +56,7 @@ import eu.kanade.tachiyomi.ui.reader.viewer.calculateChapterGap
 import eu.kanade.tachiyomi.ui.reader.viewer.isStandardImageStream
 import eu.kanade.tachiyomi.util.EnhanceBurst
 import eu.kanade.tachiyomi.util.EnhanceTimings
+import eu.kanade.tachiyomi.util.MihonSyEnhancer
 import eu.kanade.tachiyomi.util.system.EinkMotion
 import eu.kanade.tachiyomi.util.waifu2x.Waifu2x
 import kotlinx.coroutines.CancellationException
@@ -188,9 +189,25 @@ class WebtoonViewer(
     /** Komiho (2027-01-01): P1#4 增强结果缓存（跨 holder 重绑复用，免重解码+重增强）。 */
     val enhancedBitmapCache = WebtoonEnhancedBitmapCache()
 
-    /** Komiho (2027-01-01): P1#7 内存压力响应 —— 由 ReaderActivity.onTrimMemory 转发。 */
+    /** Komiho (2027-01-02): P1#7 内存压力响应 —— 由 ReaderActivity.onTrimMemory 转发。 */
     fun onTrimMemory(level: Int) {
+        val before = estimateRetainedResultBytes()
         enhancedBitmapCache.onTrimMemory(level)
+        if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
+            // Komiho (2027-01-02): P4 —— 分镜侧缓存/handoff 与已有 holder 退缓存一起响应压力。
+            trimPanelCachesForMemoryPressure()
+            if (viewCacheSize > 0) applyViewCacheSize(0)
+            eu.kanade.tachiyomi.diagnostic.DiagLog.d(
+                "MemoryTrim",
+                "level=$level before=${before}B after=${estimateRetainedResultBytes()}B " +
+                    "ebc=${enhancedBitmapCache.stats()} budget=${PANEL_RESULT_BUDGET_BYTES}B viewCache=$viewCacheSize",
+            )
+        }
+    }
+
+    /** Komiho (2027-01-02): P4 —— holder 正常解码/增强结果落地后触发一次常驻结果预算核对。 */
+    fun onHolderResultReady() {
+        if (!panelModeActive) enforceResultBudget()
     }
 
     /** Komiho (2027-01-01): P1#7 —— 停稳补算的延迟重排句柄（连点窗口内重试）。 */
@@ -364,6 +381,21 @@ class WebtoonViewer(
      * Adapter of the recycler view.
      */
     private val adapter = WebtoonAdapter(this)
+
+    /** Komiho (2027-01-02): P4 —— 当前离线 holder 缓存数（预算压力时可下调，防止整页分块列表滞留）。 */
+    private var viewCacheSize = RECYCLER_VIEW_CACHE_SIZE
+
+    private fun applyViewCacheSize(size: Int) {
+        val clamped = size.coerceIn(0, RECYCLER_VIEW_CACHE_SIZE)
+        if (clamped == viewCacheSize) return
+        val old = viewCacheSize
+        viewCacheSize = clamped
+        recycler.setItemViewCacheSize(clamped)
+        eu.kanade.tachiyomi.diagnostic.DiagLog.d(
+            "ResultBudget",
+            "viewCacheSize $old->$clamped retained=${estimateRetainedResultBytes()}B budget=${PANEL_RESULT_BUDGET_BYTES}B",
+        )
+    }
 
     /**
      * Currently active item. It can be a chapter page or a chapter transition.
@@ -1843,7 +1875,25 @@ class WebtoonViewer(
 
     private fun adoptEnhancedBitmapCacheForPanel(pageIndex: Int, page: ReaderPage): Boolean {
         val (viewW, viewH) = panelCacheBucket()
-        val cached = enhancedBitmapCache.get(page, viewW, viewH, readerPreferences.enhancementCacheKey())
+        val fingerprint = readerPreferences.enhancementCacheKey()
+        // Komiho (2027-01-02): P4 —— 分块结果同样从 ebc 复用，分镜收编到 panelChunkCache。
+        enhancedBitmapCache.getChunks(page, viewW, viewH, fingerprint)?.let { strip ->
+            val cached = synchronized(panelBitmapLock) {
+                if (!panelBitmapCacheOpen) return false
+                if (panelChunkCache.size > 16) panelChunkCache.clear()
+                panelChunkCache[pageIndex] = strip
+                true
+            }
+            if (cached) {
+                if (panelEnhanceStatusEnabled()) panelEnhanceStatusByPage[pageIndex] = "OK"
+                eu.kanade.tachiyomi.diagnostic.DiagLog.d(
+                    "PanelEbc",
+                    "adopt page=${page.index} chunks=${strip.chunks.size} bytes=${stripBytes(strip)}B",
+                )
+                return true
+            }
+        }
+        val cached = enhancedBitmapCache.get(page, viewW, viewH, fingerprint)
             ?.takeIf { !it.isRecycled } ?: return false
         adoptEnhancedBitmapForPanel(pageIndex, cached)
         return true
@@ -1995,6 +2045,191 @@ class WebtoonViewer(
         return false
     }
 
+    private fun bitmapBytes(b: Bitmap?): Long =
+        if (b == null || b.isRecycled) 0L else b.byteCount.toLong()
+
+    private fun stripBytes(strip: MihonSyEnhancer.StripChunks?): Long =
+        strip?.chunks?.sumOf { bitmapBytes(it) } ?: 0L
+
+    /**
+     * Komiho (2027-01-02): P4 —— 常驻「增强结果位图」总字节估算（同一张位图多处引用只算一次）：
+     * 所有已绑定 holder（含 view cache 离线 holder）显示位图/块列表 + 分镜 raw/enhanced/chunk 缓存
+     * + handoff + shared + ebc。
+     */
+    private fun estimateRetainedResultBytes(): Long {
+        val seen = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<Bitmap, Boolean>())
+        var total = 0L
+        fun add(b: Bitmap?) {
+            if (b != null && !b.isRecycled && seen.add(b)) total += b.byteCount.toLong()
+        }
+        fun addStrip(s: MihonSyEnhancer.StripChunks?) {
+            s?.chunks?.forEach { add(it) }
+        }
+        for (holder in adapter.pageHoldersSnapshot()) {
+            add(holder.displayedBitmap())
+            addStrip(holder.panelStrip())
+        }
+        synchronized(panelBitmapLock) {
+            panelRawCache.values.forEach { add(it) }
+            panelEnhancedCache.values.forEach { add(it) }
+            panelChunkCache.values.forEach { addStrip(it) }
+            panelHandoffBitmaps.values.forEach { add(it) }
+            panelHandoffStrips.values.forEach { addStrip(it) }
+            holderSharedBitmaps.forEach { add(it) }
+        }
+        enhancedBitmapCache.forEachBitmap { add(it) }
+        return total
+    }
+
+    private fun countDetachedResultHolders(): Int {
+        val attached = HashSet<WebtoonPageHolder>()
+        for (i in 0 until recycler.childCount) {
+            val child = recycler.getChildAt(i) ?: continue
+            (recycler.getChildViewHolder(child) as? WebtoonPageHolder)?.let { attached += it }
+        }
+        return adapter.pageHoldersSnapshot()
+            .count { it !in attached && (it.displayedBitmap() != null || it.isChunkDisplay()) }
+    }
+
+    /**
+     * Komiho (2027-01-02): P4 —— 常驻结果位图字节预算（临时值 1.5GB，先测形态再定档）。
+     * 预算内直接返回；超出时按「handoff → 分镜缓存（非当前 keep 集）→ 离线 holder（缩 view cache）
+     * → ebc」顺序释放引用。当前页/在屏页/当前分镜 keep 集永不淘汰。
+     */
+    private fun enforceResultBudget() {
+        var total = estimateRetainedResultBytes()
+        if (total <= PANEL_RESULT_BUDGET_BYTES) {
+            maybeRestoreViewCacheSize(total)
+            return
+        }
+        val before = total
+        var freedStrip = 0L
+        var freedHandoff = 0L
+        var freedChunk = 0L
+        var freedPanel = 0L
+        val keep: Set<Int> = if (panelModeActive) panelKeepPages() else emptySet()
+        // 注意：total 是「去重后的位图总字节」，同一张位图常被 holder 与多个缓存同时引用：
+        // 删除一个缓存条目必须重新估算 total，不能直接减去条目字节（否则会高估释放量、提前停止淘汰）。
+        fun refreshTotal(freedInto: (Long) -> Unit) {
+            val prev = total
+            val now = estimateRetainedResultBytes()
+            val freed = prev - now
+            if (freed > 0) freedInto(freed)
+            total = now
+        }
+        // 1) handoff 块列表（非 keep 页先丢引用）
+        val stripPages = synchronized(panelBitmapLock) { panelHandoffStrips.keys.toList() }
+        for (page in stripPages) {
+            if (total <= PANEL_RESULT_BUDGET_BYTES) break
+            val idx = panelPages.indexOf(page)
+            if (idx in keep) continue
+            synchronized(panelBitmapLock) { panelHandoffStrips.remove(page) }
+            refreshTotal { freedStrip += it }
+        }
+        // 2) handoff 整页位图
+        val handoffPages = synchronized(panelBitmapLock) { panelHandoffBitmaps.keys.toList() }
+        for (page in handoffPages) {
+            if (total <= PANEL_RESULT_BUDGET_BYTES) break
+            val idx = panelPages.indexOf(page)
+            if (idx in keep) continue
+            val removed = synchronized(panelBitmapLock) {
+                panelHandoffEnhancedPages.remove(page)
+                panelHandoffBitmaps.remove(page)
+            } ?: continue
+            releasePanelBitmap(removed)
+            refreshTotal { freedHandoff += it }
+        }
+        // 3) 分镜块缓存（非 keep）
+        val chunkKeys = synchronized(panelBitmapLock) { panelChunkCache.keys.toList() }
+        for (key in chunkKeys) {
+            if (total <= PANEL_RESULT_BUDGET_BYTES) break
+            if (key in keep) continue
+            synchronized(panelBitmapLock) { panelChunkCache.remove(key) }
+            refreshTotal { freedChunk += it }
+        }
+        // 4) 分镜整页缓存（非 keep）
+        val caches: List<LinkedHashMap<Int, Bitmap>> = listOf(panelEnhancedCache, panelRawCache)
+        for (cache in caches) {
+            val keys = synchronized(panelBitmapLock) { cache.keys.toList() }
+            for (key in keys) {
+                if (total <= PANEL_RESULT_BUDGET_BYTES) break
+                if (key in keep) continue
+                val removed = synchronized(panelBitmapLock) {
+                    if (panelBitmapCacheOpen) cache.remove(key) else null
+                } ?: continue
+                releasePanelBitmap(removed)
+                refreshTotal { freedPanel += it }
+            }
+        }
+        val beforeViewCache = viewCacheSize
+        // 5) 离线 holder（view cache）：逐级收缩直到预算内或离线 holder 清空
+        while (
+            total > PANEL_RESULT_BUDGET_BYTES &&
+            viewCacheSize > 0 &&
+            countDetachedResultHolders() > 0
+        ) {
+            applyViewCacheSize(viewCacheSize - 1)
+            total = estimateRetainedResultBytes()
+        }
+        // 6) ebc 兜底裁剪
+        val ebcBefore = enhancedBitmapCache.retainedBytes()
+        if (total > PANEL_RESULT_BUDGET_BYTES) {
+            val excess = total - PANEL_RESULT_BUDGET_BYTES
+            val target = (enhancedBitmapCache.retainedBytes() - excess)
+                .coerceAtLeast(PANEL_EBC_MIN_BYTES)
+            enhancedBitmapCache.trimToBytes(target)
+        }
+        eu.kanade.tachiyomi.diagnostic.DiagLog.d(
+            "ResultBudget",
+            "over budget: before=${before}B after=${estimateRetainedResultBytes()}B " +
+                "budget=${PANEL_RESULT_BUDGET_BYTES}B keep=${keep.size} " +
+                "freedStrip=${freedStrip}B freedHandoff=${freedHandoff}B " +
+                "freedChunk=${freedChunk}B freedPanel=${freedPanel}B " +
+                "viewCache=$beforeViewCache->$viewCacheSize " +
+                "ebc=${ebcBefore}B->${enhancedBitmapCache.retainedBytes()}B panelMode=$panelModeActive",
+        )
+    }
+
+    private fun maybeRestoreViewCacheSize(total: Long) {
+        if (panelModeActive) return
+        if (viewCacheSize >= RECYCLER_VIEW_CACHE_SIZE) return
+        // 留出一张分块页的余量再恢复缓存，否则恢复后下一次分页解码立刻又超限收缩（震荡）。
+        if (total + (256L shl 20) <= PANEL_RESULT_BUDGET_BYTES) {
+            applyViewCacheSize(RECYCLER_VIEW_CACHE_SIZE)
+        }
+    }
+
+    /** Komiho (2027-01-02): P4 —— 内存压力：清掉当前分镜 keep 集之外的分镜缓存与全部 handoff。 */
+    private fun trimPanelCachesForMemoryPressure() {
+        val keep: Set<Int> = if (panelModeActive && currentPanelIndex >= 0) panelKeepPages() else emptySet()
+        val stripPages = synchronized(panelBitmapLock) { panelHandoffStrips.keys.toList() }
+        for (page in stripPages) {
+            if (panelPages.indexOf(page) !in keep) {
+                synchronized(panelBitmapLock) { panelHandoffStrips.remove(page) }
+            }
+        }
+        val handoffBitmaps = synchronized(panelBitmapLock) {
+            panelHandoffBitmaps.entries.map { it.key to it.value }
+        }
+        for ((page, bitmap) in handoffBitmaps) {
+            if (panelPages.indexOf(page) in keep) continue
+            synchronized(panelBitmapLock) {
+                panelHandoffBitmaps.remove(page)
+                panelHandoffEnhancedPages.remove(page)
+            }
+            releasePanelBitmap(bitmap)
+        }
+        synchronized(panelBitmapLock) {
+            if (keep.isEmpty()) {
+                panelChunkCache.clear()
+            } else {
+                panelChunkCache.keys.retainAll(keep)
+            }
+        }
+        trimPanelBitmapCache(panelRawCache, 0, keep)
+        trimPanelBitmapCache(panelEnhancedCache, 0, keep)
+    }
+
     /** Komiho (2027-01-01): 基线测量 —— 分镜位图账本快照 + 进程内存一行快照（全部走 DiagLog）。 */
     private fun logPanelLedgerSnapshot(where: String) {
         val summary = synchronized(panelBitmapLock) {
@@ -2004,10 +2239,13 @@ class WebtoonViewer(
                 bitmaps.sumOf { if (it.isRecycled) 0L else it.byteCount.toLong() }
             "raw=${panelRawCache.size}/${ledgerBytes(panelRawCache)}B " +
                 "enhanced=${panelEnhancedCache.size}/${ledgerBytes(panelEnhancedCache)}B " +
+                "chunk=${panelChunkCache.size}/${panelChunkCache.values.sumOf { stripBytes(it) }}B " +
                 "handoff=${panelHandoffBitmaps.size}/${setBytes(panelHandoffBitmaps.values)}B " +
+                "handoffStrip=${panelHandoffStrips.size}/${panelHandoffStrips.values.sumOf { stripBytes(it) }}B " +
                 "shared=${holderSharedBitmaps.size}/${setBytes(holderSharedBitmaps)}B " +
                 "deferred=${panelDeferredRecycles.size}/${setBytes(panelDeferredRecycles)}B"
-        } + " " + enhancedBitmapCache.stats()
+        } + " " + enhancedBitmapCache.stats() +
+            " retained=${estimateRetainedResultBytes()}B budget=${PANEL_RESULT_BUDGET_BYTES}B"
         eu.kanade.tachiyomi.diagnostic.MemoryDiag.snapshot("panel:$where", summary)
     }
 
@@ -2078,6 +2316,7 @@ class WebtoonViewer(
         trimPanelBitmapCache(panelRawCache, PANEL_RAW_CACHE_LIMIT, keepPages)
         trimPanelBitmapCache(panelEnhancedCache, PANEL_ENHANCED_CACHE_LIMIT, keepPages)
         evictRawForEnhancedPages()
+        enforceResultBudget()
     }
 
     /**
@@ -2513,6 +2752,10 @@ class WebtoonViewer(
                 recycler.post {
                     if (!panelModeActive) {
                         refreshVisibleHoldersAfterPanelMode()
+                        // Komiho (2027-01-02): P4 —— 退出后延迟核对预算：先让 holder 协程消费掉
+                        // 需要的 handoff（立即 enforce 可能抢在异步 setImage 前把 handoff 删掉，
+                        // 导致退出瞬间被 defer 的页重跑 NPU）。
+                        recycler.postDelayed({ if (!panelModeActive) enforceResultBudget() }, 500L)
                         applyAnchor()
                         // Komiho (2027-01-02): holder 的重新渲染是协程异步落地改页高的 ——
                         // 原实现只在下一帧校正一次，异步 setImage 之后页高再变就永远不纠了。
@@ -2534,7 +2777,10 @@ class WebtoonViewer(
                 }
             }
         } else {
-            recycler.post { refreshVisibleHoldersAfterPanelMode() }
+            recycler.post {
+                refreshVisibleHoldersAfterPanelMode()
+                recycler.postDelayed({ if (!panelModeActive) enforceResultBudget() }, 500L)
+            }
         }
     }
 
@@ -3195,6 +3441,12 @@ private const val PANEL_LOAD_RETRY_DELAY_MS = 400L
 
 /** 分镜模式内复用的超分页缓存数：每页位图在超分后就地替换原图，只占一份内存。 */
 private const val PANEL_ENHANCED_CACHE_LIMIT = 3
+
+/** Komiho (2027-01-02): P4 —— 常驻增强结果位图字节总预算（临时值 1.5GB，先测形态再定档）。 */
+private const val PANEL_RESULT_BUDGET_BYTES = 1536L shl 20
+
+/** P4 —— 预算收紧时 ebc 保留的保底字节（保证最近页仍可命中）。 */
+private const val PANEL_EBC_MIN_BYTES = 64L shl 20
 /** 分镜模式内共享页位图缓存数：直接复用 holder 已解码位图，避免重复解码与重复占用。 */
 private const val PANEL_RAW_CACHE_LIMIT = 3
 

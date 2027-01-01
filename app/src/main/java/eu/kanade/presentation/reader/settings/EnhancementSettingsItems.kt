@@ -111,15 +111,6 @@ internal fun AiAdvancedOptions(preferences: ReaderPreferences) {
         onClick = { preferences.aiBypassFitGate.set(!bypass) },
     )
 
-    // Komiho (2026-12-29): 超长条漫分段增强 —— 整图 2x 输出 >36MP 的条漫按段喂引擎后再拼回，
-    // 只解锁 AI 的 MP 输出门（上限放到 64MP），不绕过上面的 fit gate。
-    val segmentLongStrip by preferences.aiSegmentLongStrip.collectAsState()
-    CheckboxItem(
-        label = stringResource(MR.strings.ai_segment_long_strip),
-        checked = segmentLongStrip,
-        onClick = { preferences.aiSegmentLongStrip.set(!segmentLongStrip) },
-    )
-
     // Komiho: AI 面积回缩（防摩尔纹）—— AI 2x 输出按显示尺寸用高斯核压回显示带通再交
     // SSIV（SSIV 整图双线性缩小无低通，高频网点会拍频）。
     val areaDownscale by preferences.aiAreaDownscale.collectAsState()

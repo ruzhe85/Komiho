@@ -130,6 +130,9 @@ open class ReaderPageImageView @JvmOverloads constructor(
     /** 切换到分块显示：隐藏 SSIV，ChunkedPageView 按可见区绘制块列表。 */
     fun setChunks(strip: StripChunks) {
         chunkedStrip = strip
+        // Komiho (2027-01-02): P4 —— 分块模式不再经由 SSIV 显示，清掉旧的单图位图引用，
+        // 避免已切到块显示后还占着上一页位图（GC/账本都看不到已释放）。
+        currentDisplayedBitmap = null
         val v = ensureChunkedView()
         v.setChunks(strip)
         v.isVisible = true
@@ -855,7 +858,10 @@ open class ReaderPageImageView @JvmOverloads constructor(
         when (data) {
             is BitmapDrawable -> {
                 currentDisplayedBitmap = data.bitmap
-                setImage(ImageSource.bitmap(data.bitmap))
+                // Komiho (2027-01-02): P4 —— 一律按 cached 源交给 SSIV：增强结果位图可能同时被
+                // ebc / 分镜 handoff 引用，SSIV recycle() 时不回收位图（由 GC 统一回收），
+                // 避免共享位图被提前 recycle 导致缓存死条目与整页重算。
+                setImage(ImageSource.cachedBitmap(data.bitmap))
                 isVisible = true
             }
             // MihonSY: when enhancement is on, decode through Coil so the enhancer
@@ -973,7 +979,9 @@ open class ReaderPageImageView @JvmOverloads constructor(
                                 // 否则 holder 的进度圈与 imageLoaded 日志不会结束。
                                 this@ReaderPageImageView.onImageLoaded()
                             } else {
-                                setImage(ImageSource.bitmap(image.bitmap))
+                                // Komiho (2027-01-02): P4 —— 共享位图交 SSIV 时用 cached 源，禁止 SSIV
+                                // recycle（位图可能同时在 ebc/handoff/其他 holder 中）。
+                                setImage(ImageSource.cachedBitmap(image.bitmap))
                                 isVisible = true
                             }
                             // Komiho: webtoon 条目是 WRAP_CONTENT，NPU 增强是同步解码，

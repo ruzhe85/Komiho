@@ -456,7 +456,7 @@ class ReaderPreferences(
      * 开启后这类图也跑 AI（扫描质量差、需要 AI 补细节的场景），同时解码/预缩目标从视图
      * 尺寸放宽到 2048 上限，AI 才有真实细节可补。OOM 防护不依赖此开关：enhance() 里的
      * MP 输出门（MihonSyEnhancer.MAX_ENHANCE_OUTPUT_PIXELS = 36MP；AI 固定 2x，即输入面积
-     * >9MP 照样 skip）始终生效，除非另开 [aiSegmentLongStrip] 让超长条漫分段增强（上限 64MP）。
+     * >9MP 照样 skip）始终生效，除非超长条漫按几何自动走分块增强（上限 64MP）。
      * 变更进 [enhancementCacheKey] 指纹。
      */
     val aiBypassFitGate: Preference<Boolean> = preferenceStore.getBoolean("pref_ai_bypass_fit_gate", false)
@@ -482,17 +482,6 @@ class ReaderPreferences(
      * 粗细调档：强档灰度均匀但线稿更软。变更进 [enhancementCacheKey]。
      */
     val aiAreaDownscaleStrength: Preference<Int> = preferenceStore.getInt("pref_ai_area_downscale_strength", 100)
-
-    /**
-     * Komiho (2026-12-29): 超长条漫分段增强（绕开 36MP 整图输出门）。
-     *
-     * 默认关。开启后，**仅**当 AI 档（mode 5）、长条条漫（高/宽 > 2.5）、整图 2x 输出
-     * 超过 36MP 输出门但不超过 64MP 时，按段喂引擎后拼回并按 36MP 做整图回缩（最终位图
-     * 过大超过 Android 硬件 Canvas 单张位图绘制上限会崩溃，见 `MihonSyEnhancer` 的分段
-     * 增强分支）；普通页与未超限条漫完全走原路径。只解锁 MP
-     * 输出门，不绕过解码侧 fit gate（r≤1 仍需 [aiBypassFitGate]）。变更进 [enhancementCacheKey] 指纹。
-     */
-    val aiSegmentLongStrip: Preference<Boolean> = preferenceStore.getBoolean("pref_ai_segment_long_strip", false)
 
     // Komiho (2026-10-03): 每个增强方式各自的「最后一次选择」。
     // 一级列表在**非当前方式**的行上也显示它们（此前只显示占位符「—」），这样「切回去会得到
@@ -560,8 +549,6 @@ class ReaderPreferences(
         append('|').append(if (aiBypassFitGate.get()) 1 else 0)
         append('|').append(if (aiAreaDownscale.get()) 1 else 0)
         append('|').append(aiAreaDownscaleStrength.get())
-        // Komiho: 超长条漫分段增强会改变像素（绕开 36MP 门），必须进指纹。
-        append('|').append(if (aiSegmentLongStrip.get()) 1 else 0)
         append('|').append(cropBorders.get())
         append('|').append(cropBordersWebtoon.get())
         // Komiho: 深度裁剪边缘改变裁切结果（像素），必须进指纹。

@@ -55,8 +55,8 @@ object MihonSyEnhancer {
     /**
      * Komiho (2026-12-29): 超长条漫分段增强的可处理输出上限（64MP ≈ 256MB ARGB_8888）。
      *
-     * 仅当 [ReaderPreferences.aiSegmentLongStrip] 开启、AI 档、长条条漫、整图 2x 输出超过
-     * [MAX_ENHANCE_OUTPUT_PIXELS] 但不超过本值时生效（见 [canSegmentLongStrip]）。每段输出
+     * 按几何与输出面积自动判定（见 [canSegmentLongStrip]）：AI 档、长条条漫、整图 2x 输出
+     * 超过 [CHUNK_TRIGGER_BYTES] 但不超过本值时走分块增强路径。
      * 仍 ≤12MP 级（受 [MAX_SEGMENT_INPUT_PIXELS] 约束），灰度/中和等中间缓冲按段分配。
      *
      * ⚠️ 这**不是**最终位图的尺寸上限：Android 硬件加速 Canvas（RecordingCanvas）对单张
@@ -579,7 +579,6 @@ object MihonSyEnhancer {
      *
      * 条件全部满足才 true（任一不满足都回落到原有的整页 skip，行为与老版本一致）：
      *  - AI 档（mode 5）——CPU 重采样档不参与；
-     *  - [ReaderPreferences.aiSegmentLongStrip] 开；
      *  - 长条条漫（高/宽 > [TALL_STRIP_ASPECT]），普通页/页漫不走；
      *  - 按模型实际 scale 计算的整图输出 ≤ [MAX_SEGMENTED_OUTPUT_PIXELS]（64MP）。
      *
@@ -590,7 +589,6 @@ object MihonSyEnhancer {
         input: Bitmap,
         preferences: ReaderPreferences,
     ): Boolean {
-        if (!preferences.aiSegmentLongStrip.get()) return false
         if (input.width <= 0 || input.height <= 0) return false
         if (input.height.toFloat() / input.width.toFloat() <= TALL_STRIP_ASPECT) return false
         // 插件模型可能声明 scale=3（LiteRT 支持）：用实际 scale 算输出面积，避免按 2x 低估后
@@ -953,19 +951,8 @@ object MihonSyEnhancer {
     )
 
     /**
-     * Komiho (2027-01-01): P1#5 分段「分块产出」开关（拼合校验期 debug 用）。
-     * true = 分块产出 + 拼合校验；false = 旧的单图拼接路径（一键回退）。
-     */
-    @Volatile
-    private var segmentedChunkMode = true
-
-    /** debug-only：异常时一键回退旧单图拼接路径。 */
-    fun debugSetSegmentedChunkMode(enabled: Boolean) {
-        segmentedChunkMode = enabled
-    }
-
-    /**
-     * P1#5 分段增强入口：按 [segmentedChunkMode] 选择「分块产出 + 拼合校验」或旧单图拼接。
+     * P1#5 分段增强入口（无分块槽的调用方）：产出块列表后按 36MP 口径拼回单图。
+     * 分块显示路径走 [enhanceStripChunks] 直接消费块列表。
      * 对外签名/失败语义不变（null = 失败/被抢占，调用方 markInterrupted 并保留原图）。
      */
     private fun enhanceSegmentedStrip(
@@ -975,13 +962,8 @@ object MihonSyEnhancer {
         timing: Waifu2x.Timing?,
         pageIndex: Int,
     ): Bitmap? {
-        if (!segmentedChunkMode) {
-            return enhanceSegmentedStripLegacy(input, preferences, sourceTag, timing, pageIndex)
-        }
         val strip = enhanceSegmentedStripToChunks(input, preferences, sourceTag, timing, pageIndex)
             ?: return null
-        // P1 拼合校验：按旧路径同一 cap 口径（MAX_ENHANCE_OUTPUT_PIXELS）拼回单图。
-        // 显示层 P2 起直接消费 StripChunks，本函数的拼合即退出历史舞台。
         return composeStripChunks(strip, MAX_ENHANCE_OUTPUT_PIXELS)
     }
 
@@ -1011,52 +993,6 @@ object MihonSyEnhancer {
         val chunks = enhanceSegmentedStripToChunks(src, preferences, sourceTag, timing, pageIndex)
         if (src !== input) src.recycle()
         return chunks
-    }
-
-    /** 旧路径（P1#5 回退开关）：逐段拷进一张 2x 整图，行为与改造前逐位一致。 */
-    private fun enhanceSegmentedStripLegacy(
-        input: Bitmap,
-        preferences: ReaderPreferences,
-        sourceTag: String,
-        timing: Waifu2x.Timing?,
-        pageIndex: Int,
-    ): Bitmap? {
-        val outScale = resolveAiModel(preferences).scale.coerceAtLeast(1)
-        val copyPaint = Paint().apply {
-            isFilterBitmap = false
-            isAntiAlias = false
-            isDither = false
-        }
-        val outputBitmap = try {
-            Bitmap.createBitmap(
-                input.width * outScale,
-                input.height * outScale,
-                Bitmap.Config.ARGB_8888,
-            )
-        } catch (t: Throwable) {
-            logcat(LogPriority.WARN, t) {
-                "Segmented strip: final bitmap allocation failed " +
-                    "(${input.width * outScale}x${input.height * outScale})"
-            }
-            eu.kanade.tachiyomi.diagnostic.DiagLog.w(
-                "Waifu2xSegment",
-                "page=$pageIndex abort reason=alloc-final",
-            )
-            return null
-        }
-        val ok = enhanceSegmentedStripBands(input, preferences, sourceTag, timing, pageIndex) { raw, srcTop2x, dstTop2x, rows2x ->
-            Canvas(outputBitmap).drawBitmap(
-                raw,
-                Rect(0, srcTop2x, input.width * outScale, srcTop2x + rows2x),
-                Rect(0, dstTop2x, input.width * outScale, dstTop2x + rows2x),
-                copyPaint,
-            )
-        }
-        if (!ok) {
-            runCatching { outputBitmap.recycle() }
-            return null
-        }
-        return outputBitmap
     }
 
     /**
