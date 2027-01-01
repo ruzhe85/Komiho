@@ -2003,9 +2003,25 @@ class WebtoonViewer(
         val reusable = ArrayList<Triple<Int, Bitmap, Boolean>>()
         val old = ArrayList<Bitmap>()
         synchronized(panelBitmapLock) {
+            // Komiho (2027-01-02): 退出时交接的块列表同样可复用（按当前页列表映射位置）。
+            val reusableStrips = ArrayList<Pair<Int, eu.kanade.tachiyomi.util.MihonSyEnhancer.StripChunks>>()
+            val stripPageIndexes = HashSet<Int>()
+            for ((page, strip) in panelHandoffStrips) {
+                val pageIndex = panelPages.indexOf(page)
+                if (pageIndex >= 0) {
+                    reusableStrips += pageIndex to strip
+                    stripPageIndexes += pageIndex
+                }
+            }
+            panelHandoffStrips.clear()
+            for ((pageIndex, strip) in reusableStrips) {
+                if (panelChunkCache.size > 16) panelChunkCache.clear()
+                panelChunkCache[pageIndex] = strip
+            }
             for ((page, bitmap) in panelHandoffBitmaps.entries.toList()) {
                 val pageIndex = panelPages.indexOf(page)
-                if (pageIndex >= 0 && !bitmap.isRecycled) {
+                // 该页已有块交接（增强终态）时，原图占位位图不再交接，避免重复占内存。
+                if (pageIndex >= 0 && !bitmap.isRecycled && pageIndex !in stripPageIndexes) {
                     reusable += Triple(pageIndex, bitmap, page in panelHandoffEnhancedPages)
                 } else {
                     releasePanelBitmap(bitmap)
@@ -2013,17 +2029,6 @@ class WebtoonViewer(
             }
             panelHandoffBitmaps.clear()
             panelHandoffEnhancedPages.clear()
-            // Komiho (2027-01-02): 退出时交接的块列表同样可复用（按当前页列表映射位置）。
-            val reusableStrips = ArrayList<Pair<Int, eu.kanade.tachiyomi.util.MihonSyEnhancer.StripChunks>>()
-            for ((page, strip) in panelHandoffStrips) {
-                val pageIndex = panelPages.indexOf(page)
-                if (pageIndex >= 0) reusableStrips += pageIndex to strip
-            }
-            panelHandoffStrips.clear()
-            for ((pageIndex, strip) in reusableStrips) {
-                if (panelChunkCache.size > 16) panelChunkCache.clear()
-                panelChunkCache[pageIndex] = strip
-            }
             old += panelRawCache.values
             old += panelEnhancedCache.values
             panelRawCache.clear()
@@ -2063,10 +2068,12 @@ class WebtoonViewer(
             panelPendingPages.clear()
             panelWantedPages.clear()
             panelEnhanceInFlight = -1
+            val stripPages = transferStrips.mapTo(HashSet()) { it.first }
             val enhancedPages = HashSet<Int>()
             if (handOffEnhanced) {
                 for ((pageIndex, bitmap) in panelEnhancedCache) {
-                    if (!bitmap.isRecycled) {
+                    // 该页已有块交接（增强终态）时不再交接整页位图，避免重复占内存。
+                    if (!bitmap.isRecycled && pageIndex !in stripPages) {
                         enhancedPages += pageIndex
                         transfer += Triple(pageIndex, bitmap, true)
                     } else {
@@ -2075,7 +2082,7 @@ class WebtoonViewer(
                 }
                 for ((pageIndex, bitmap) in panelRawCache) {
                     // 该页已有超分图就用超分图；没有超分图时原图也一并交接，避免退出后重新解码。
-                    if (pageIndex !in enhancedPages && !bitmap.isRecycled) {
+                    if (pageIndex !in enhancedPages && pageIndex !in stripPages && !bitmap.isRecycled) {
                         transfer += Triple(pageIndex, bitmap, false)
                     } else {
                         old += bitmap
@@ -2313,7 +2320,10 @@ class WebtoonViewer(
                 layoutManager.scrollToPositionWithOffset(position, anchor.fallbackOffset)
                 val applyAnchor = {
                     val pos = adapter.items.indexOf(page)
-                    if (pos != -1 && !panelModeActive && currentPage === page) {
+                    // Komiho (2027-01-02): 不校验 currentPage —— 跨页分镜退出后屏幕里同时露出下一页，
+                    // RecyclerView 滚动回调会把 currentPage 更新成下一页，之前据此跳过对齐会导致
+                    // 跨页分镜退出位置不准（同页分镜才偶尔未触发）。
+                    if (pos != -1 && !panelModeActive) {
                         val height = exactBoundPageHeight(page)
                         val offset = if (height != null) {
                             (anchor.contentScreenTop - anchor.topFraction * height).toInt()
@@ -2325,7 +2335,7 @@ class WebtoonViewer(
                 }
                 // 分镜模式期间 holder 被暂停/换图，布局完成后按实际页高再对齐当前分镜位置。
                 recycler.post {
-                    if (!panelModeActive && currentPage === page) {
+                    if (!panelModeActive) {
                         refreshVisibleHoldersAfterPanelMode()
                         applyAnchor()
                         // Komiho (2027-01-02): holder 的重新渲染是协程异步落地改页高的 ——
@@ -2334,7 +2344,9 @@ class WebtoonViewer(
                         val deadline = android.os.SystemClock.uptimeMillis() + 800L
                         val tick = object : Runnable {
                             override fun run() {
-                                if (panelModeActive || currentPage !== page) return
+                                if (panelModeActive || recycler.scrollState == RecyclerView.SCROLL_STATE_DRAGGING) {
+                                    return
+                                }
                                 applyAnchor()
                                 if (android.os.SystemClock.uptimeMillis() < deadline) {
                                     recycler.postDelayed(this, 64L)
