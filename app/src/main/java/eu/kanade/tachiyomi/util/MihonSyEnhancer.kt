@@ -940,8 +940,9 @@ object MihonSyEnhancer {
      * Komiho (2027-01-01): P1#5 分段增强的分块产出。
      * chunks 自上而下排列、宽度一致；chunkRows2x[i] = chunks[i] 的「拥有」2x 行数（不含
      * 上下文行）；totalRows2x = Σ chunkRows2x。Komiho (2027-01-02)：chunks[i] 的位图在其
-     * 拥有区上下各多带几行相邻输出作为重采样上下文（见 [enhanceSegmentedStripToChunks]），
-     * 高度 ≥ chunkRows2x[i]，且拥有区从 padTop = min(ctx, 拥有区起点) 行开始。
+     * 拥有区上下各带 ctx 行重采样上下文（底部恒为 ctx，页尾为末行复制；见
+     * [enhanceSegmentedStripToChunks]），高度 = padTop + chunkRows2x[i] + ctx，拥有区从
+     * padTop = min(ctx, 拥有区起点) 行开始。
      * P1 阶段由 [composeStripChunks] 拼回单图走现有显示链路；P2 起显示层直接消费块列表
      * （见 docs/webtoon-chunked-display-plan.md）。
      */
@@ -1041,9 +1042,11 @@ object MihonSyEnhancer {
      *    每块拥有行数 ≤ maxChunkRows2x，与 sink 交付/段缝合位置解耦（blend 区落在块内部）；
      *  - 每个块位图上下各多带 [ctx] 行相邻输出作为重采样上下文（[ctx] 由 compose 的
      *    回缩因子推导，保证任何 dst 行的采样核完全落在块内），compose 才能用全局浮点映射
-     *    逐像素复现「整图单次回缩」；
+     *    逐像素复现「整图单次回缩」；最后一块的底部上下文也补齐到 [ctx] 行（页尾用末行复制
+     *    填充），保证 compose 的映射矩形底边严格盖过 dstH —— 否则最后一行只有 0.57 行重叠，
+     *    会得到 alpha≈0.57 的半透明行（页底一条暗线）；
      *  - 拥有行数记在 [StripChunks.chunkRows2x]（不含上下文行），[StripChunks.chunks] 的
-     *    位图高度 = padTop + owned + padBottom。
+     *    位图高度 = padTop + owned + ctx。
      */
     private fun enhanceSegmentedStripToChunks(
         input: Bitmap,
@@ -1090,7 +1093,15 @@ object MihonSyEnhancer {
             if (curPiece != null || streamPos >= total2x) return
             val owned = minOf(maxChunkRows2x, total2x - streamPos)
             val padTop = minOf(ctx, streamPos)
-            val padBottom = minOf(ctx, total2x - streamPos - owned)
+            // Komiho (2027-01-02): 最后一块的底部上下文也恒为 ctx 行（页尾不足部分在收尾时用
+            // 末行复制填充）。compose 的映射矩形底边 = (拥有区终点 + padBottom)×factor，
+            // 必须严格盖过 dstH 才能让每个 dst 行被 Skia 判定为「完全覆盖」；若页尾 padBottom=0，
+            // 底边 = total2x×factor ≈ 16970.57 < dstH=16971，最后一行只有 0.57 行重叠 → alpha≈0.57
+            // 半透明行（浅色画面上是一条横贯全宽的暗线，即「页底结合缝」；旧路径
+            // createScaledBitmap 的映射矩形恰好等于目标尺寸，没有这个缺陷）。非末块维持
+            // min(ctx, 剩余行)，保证底部上下文总有后续真实行可填。
+            val end = streamPos + owned
+            val padBottom = if (end >= total2x) ctx else minOf(ctx, total2x - end)
             val bmp = Bitmap.createBitmap(outWidth, padTop + owned + padBottom, Bitmap.Config.ARGB_8888)
             if (padTop > 0) {
                 bmp.setPixels(carry, (carryLen - padTop) * outWidth, outWidth, 0, 0, outWidth, padTop)
@@ -1177,6 +1188,16 @@ object MihonSyEnhancer {
             curPiece?.let { bmp -> if (!chunks.contains(bmp)) runCatching { bmp.recycle() } }
             return null
         }
+        // 页尾：最后一块的底部上下文没有后续流行（见 ensureCurPiece 注释），用末行复制填满。
+        val tailPiece = prevPiece
+        if (tailPiece != null && prevNeed > 0) {
+            val lastRow = prevFillRow - 1
+            val rowBuf = IntArray(outWidth)
+            tailPiece.getPixels(rowBuf, 0, outWidth, 0, lastRow, outWidth, 1)
+            for (r in prevFillRow until prevFillRow + prevNeed) {
+                tailPiece.setPixels(rowBuf, 0, outWidth, 0, r, outWidth, 1)
+            }
+        }
         return StripChunks(chunks, rows, rows.sum())
     }
 
@@ -1238,8 +1259,10 @@ object MihonSyEnhancer {
                 val dTop = minOf(dstH, (ownerStart * factor).roundToInt())
                 val dBottom = minOf(dstH, ((ownerStart + owned) * factor).roundToInt())
                 if (dBottom > dTop) {
-                    // 块内第 0 行 = 流行 (ownerStart - padTop)；全局映射 dstY = 流行 × factor
-                    matrix.setScale(factor, factor)
+                    // 块内第 0 行 = 流行 (ownerStart - padTop)；全局映射 dstY = 流行 × factor。
+                    // X 用 dstW/width 精确铺满（等价旧 capOutputSize 的横向映射），避免
+                    // round(width×factor) 向上取整时最右列只被部分覆盖出半透明竖线。
+                    matrix.setScale(dstW / width.toFloat(), factor)
                     matrix.postTranslate(0f, (ownerStart - padTop) * factor)
                     canvas.save()
                     canvas.clipRect(0, dTop, dstW, dBottom)
