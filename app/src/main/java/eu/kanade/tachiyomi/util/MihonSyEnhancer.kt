@@ -4,6 +4,7 @@ package eu.kanade.tachiyomi.util
 import android.app.Application
 import android.graphics.Bitmap
 import android.graphics.Canvas
+import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Rect
 import android.os.SystemClock
@@ -17,6 +18,7 @@ import tachiyomi.core.common.util.system.logcat
 import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.get
 import java.util.concurrent.Executors
+import kotlin.math.ceil
 import kotlin.math.roundToInt
 import kotlin.math.min
 import kotlin.math.sqrt
@@ -936,9 +938,12 @@ object MihonSyEnhancer {
 
     /**
      * Komiho (2027-01-01): P1#5 分段增强的分块产出。
-     * chunks 自上而下排列、宽度一致；chunkRows2x[i] = chunks[i] 的 2x 行数；
-     * totalRows2x = Σ chunkRows2x。P1 阶段由 [composeStripChunks] 拼回单图走现有显示链路；
-     * P2 起显示层直接消费块列表（见 docs/webtoon-chunked-display-plan.md）。
+     * chunks 自上而下排列、宽度一致；chunkRows2x[i] = chunks[i] 的「拥有」2x 行数（不含
+     * 上下文行）；totalRows2x = Σ chunkRows2x。Komiho (2027-01-02)：chunks[i] 的位图在其
+     * 拥有区上下各多带几行相邻输出作为重采样上下文（见 [enhanceSegmentedStripToChunks]），
+     * 高度 ≥ chunkRows2x[i]，且拥有区从 padTop = min(ctx, 拥有区起点) 行开始。
+     * P1 阶段由 [composeStripChunks] 拼回单图走现有显示链路；P2 起显示层直接消费块列表
+     * （见 docs/webtoon-chunked-display-plan.md）。
      */
     data class StripChunks(
         val chunks: List<Bitmap>,
@@ -1025,7 +1030,21 @@ object MihonSyEnhancer {
         return outputBitmap
     }
 
-    /** P1#5 分块产出：逐段推理，保留区按 [CHUNK_MAX_BYTES] 切成独立块位图。 */
+    /**
+     * P1#5 分块产出（流式切块 + 上下文行）。Komiho (2027-01-02) 重写：
+     *
+     * 旧实现按 sink 交付边界逐段切块（混合区是独立交付 → 每道段缝合两侧各多一个块边界），
+     * 且 compose 对每块用各自的整数 dst 高度独立重采样 —— 块交界处采样相位跳变（本地比例
+     * ≠ 全局 factor）与块位图边缘钳位叠加，在每道段缝合 ±overlap 处留下横缝（用户实测
+     * 「结合缝仍在原位置」）。现在：
+     *  - 分块只看全局字节上限 [CHUNK_MAX_BYTES]：按「虚拟整图（2x 流）」顺序累计拥有行数，
+     *    每块拥有行数 ≤ maxChunkRows2x，与 sink 交付/段缝合位置解耦（blend 区落在块内部）；
+     *  - 每个块位图上下各多带 [ctx] 行相邻输出作为重采样上下文（[ctx] 由 compose 的
+     *    回缩因子推导，保证任何 dst 行的采样核完全落在块内），compose 才能用全局浮点映射
+     *    逐像素复现「整图单次回缩」；
+     *  - 拥有行数记在 [StripChunks.chunkRows2x]（不含上下文行），[StripChunks.chunks] 的
+     *    位图高度 = padTop + owned + padBottom。
+     */
     private fun enhanceSegmentedStripToChunks(
         input: Bitmap,
         preferences: ReaderPreferences,
@@ -1035,6 +1054,7 @@ object MihonSyEnhancer {
     ): StripChunks? {
         val outScale = resolveAiModel(preferences).scale.coerceAtLeast(1)
         val outWidth = input.width * outScale
+        val total2x = input.height * outScale
         val maxChunkRows2x = ((CHUNK_MAX_BYTES / 4) / outWidth).toInt().coerceAtLeast(1)
         val chunks = ArrayList<Bitmap>()
         val rows = ArrayList<Int>()
@@ -1043,27 +1063,118 @@ object MihonSyEnhancer {
             isAntiAlias = false
             isDither = false
         }
+        val pixels2x = outWidth.toDouble() * total2x.toDouble()
+        val factor = if (pixels2x > MAX_ENHANCE_OUTPUT_PIXELS) {
+            sqrt(MAX_ENHANCE_OUTPUT_PIXELS / pixels2x).toFloat()
+        } else {
+            1f
+        }
+        // 上下文行数：双线性半核在块内的最大外扩 ≈ 0.5/factor + 0.5 行，向上取整再留 1 行余量。
+        // 与 [composeStripChunks] 同一公式，两边必须一致。
+        val ctx = maxOf(2, ceil(0.5 / factor).toInt() + 1)
+
+        // 流式切块状态（跨 sink 交付保持）
+        var streamPos = 0 // 已进入流的 2x 行数
+        var curPiece: Bitmap? = null // 正在收集拥有区的新块
+        var curFillRow = 0
+        var curOwnedLeft = 0
+        var curOwned = 0
+        var curPadBottom = 0
+        var prevPiece: Bitmap? = null // 已收满拥有区、等待回填底部上下文的上一块
+        var prevFillRow = 0
+        var prevNeed = 0
+        val carry = IntArray(ctx * outWidth) // 流末尾 ctx 行（下一块的顶部上下文）
+        var carryLen = 0
+
+        fun ensureCurPiece() {
+            if (curPiece != null || streamPos >= total2x) return
+            val owned = minOf(maxChunkRows2x, total2x - streamPos)
+            val padTop = minOf(ctx, streamPos)
+            val padBottom = minOf(ctx, total2x - streamPos - owned)
+            val bmp = Bitmap.createBitmap(outWidth, padTop + owned + padBottom, Bitmap.Config.ARGB_8888)
+            if (padTop > 0) {
+                bmp.setPixels(carry, (carryLen - padTop) * outWidth, outWidth, 0, 0, outWidth, padTop)
+            }
+            curPiece = bmp
+            curFillRow = padTop
+            curOwnedLeft = owned
+            curOwned = owned
+            curPadBottom = padBottom
+        }
+
+        fun closeCurPieceIfDone() {
+            val bmp = curPiece ?: return
+            if (curOwnedLeft != 0) return
+            chunks += bmp
+            rows += curOwned
+            if (curPadBottom > 0) {
+                prevPiece = bmp
+                prevFillRow = curFillRow
+                prevNeed = curPadBottom
+            } else {
+                prevPiece = null
+                prevNeed = 0
+            }
+            curPiece = null
+            curFillRow = 0
+            curOwnedLeft = 0
+        }
+
         val ok = enhanceSegmentedStripBands(input, preferences, sourceTag, timing, pageIndex) { raw, srcTop2x, _, rows2x ->
             var srcOff = srcTop2x
             var left = rows2x
             while (left > 0) {
-                val pieceRows = minOf(left, maxChunkRows2x)
-                // 分配失败会抛出并由 bands 的 catch 收口（记 abort、返回 false）。
-                val piece = Bitmap.createBitmap(outWidth, pieceRows, Bitmap.Config.ARGB_8888)
-                Canvas(piece).drawBitmap(
-                    raw,
-                    Rect(0, srcOff, outWidth, srcOff + pieceRows),
-                    Rect(0, 0, outWidth, pieceRows),
-                    copyPaint,
-                )
-                chunks += piece
-                rows += pieceRows
-                srcOff += pieceRows
-                left -= pieceRows
+                ensureCurPiece()
+                var step = left
+                if (curPiece != null) step = minOf(step, curOwnedLeft)
+                if (prevPiece != null) step = minOf(step, prevNeed)
+                if (step <= 0) break
+                // 同一批流行：既回填上一块的底部上下文，也进当前块的拥有区
+                val pp = prevPiece
+                if (pp != null) {
+                    Canvas(pp).drawBitmap(
+                        raw,
+                        Rect(0, srcOff, outWidth, srcOff + step),
+                        Rect(0, prevFillRow, outWidth, prevFillRow + step),
+                        copyPaint,
+                    )
+                    prevFillRow += step
+                    prevNeed -= step
+                    if (prevNeed == 0) prevPiece = null
+                }
+                val cp = curPiece
+                if (cp != null) {
+                    Canvas(cp).drawBitmap(
+                        raw,
+                        Rect(0, srcOff, outWidth, srcOff + step),
+                        Rect(0, curFillRow, outWidth, curFillRow + step),
+                        copyPaint,
+                    )
+                    curFillRow += step
+                    curOwnedLeft -= step
+                    closeCurPieceIfDone()
+                }
+                // 更新流末尾 carry（顶部上下文）
+                val k = minOf(ctx, step)
+                if (k == ctx) {
+                    raw.getPixels(carry, 0, outWidth, 0, srcOff + step - k, outWidth, k)
+                    carryLen = ctx
+                } else {
+                    val keep = minOf(ctx - k, carryLen)
+                    if (keep > 0) {
+                        System.arraycopy(carry, (carryLen - keep) * outWidth, carry, 0, keep * outWidth)
+                    }
+                    raw.getPixels(carry, keep * outWidth, outWidth, 0, srcOff + step - k, outWidth, k)
+                    carryLen = keep + k
+                }
+                srcOff += step
+                left -= step
+                streamPos += step
             }
         }
         if (!ok) {
             chunks.forEach { runCatching { it.recycle() } }
+            curPiece?.let { bmp -> if (!chunks.contains(bmp)) runCatching { bmp.recycle() } }
             return null
         }
         return StripChunks(chunks, rows, rows.sum())
@@ -1072,13 +1183,18 @@ object MihonSyEnhancer {
     /**
      * Komiho (2027-01-01): P1#5 拼合校验 —— 把分块按 2x 行数垂直拼回单图，并按
      * [MAX_ENHANCE_OUTPUT_PIXELS] 收口（与旧路径 [capOutputSize] 同公式，尺寸逐位一致）。
-     * 块在绘制后立即回收（P1 阶段块无其他消费者）；P2 起显示层直接消费块列表，本函数退役。
+     * 块在绘制后立即回收（P1 阶段块无任何消费者）；P2 起显示层直接消费块列表，本函数退役。
+     *
+     * Komiho (2027-01-02): 改为「全局映射 + 块内上下文」绘制 —— 每块用浮点 [Matrix]
+     * （dstY = 流行 × factor）定位并 clipRect 到自己的 dst 行段，不再按各自整数 dst 高度
+     * 独立拉伸；块上下自带的上下文行（见 [enhanceSegmentedStripToChunks]）保证任何 dst 行
+     * 的采样核完全落在块内 → 结果与「整图单次回缩」逐像素等价，块交界不再有横缝。
      */
     private fun composeStripChunks(strip: StripChunks, maxPixels: Long): Bitmap? {
         val chunk0 = strip.chunks.firstOrNull() ?: return null
         val width = chunk0.width
         val totalH = strip.chunkRows2x.sum()
-        if (totalH <= 0) return null
+        if (totalH <= 0 || strip.chunks.size != strip.chunkRows2x.size) return null
         val pixels = width.toLong() * totalH.toLong()
         val factor = if (pixels > maxPixels) {
             sqrt(maxPixels.toDouble() / pixels.toDouble()).toFloat()
@@ -1109,24 +1225,29 @@ object MihonSyEnhancer {
             )
             return null
         }
+        // 上下文行数与产出侧同公式（[enhanceSegmentedStripToChunks]），必须一致
+        val ctx = maxOf(2, ceil(0.5 / factor).toInt() + 1)
         val paint = Paint().apply { isFilterBitmap = true }
+        val canvas = Canvas(out)
+        val matrix = Matrix()
+        var ownerStart = 0
         try {
-            // Komiho (2027-01-02): 整数快照边界 —— 每块的目标底行由「累计 2x 行数 × factor」
-            // 四舍五入得出，相邻块共享同一条边界行，消除浮点累积在块交界留下的 1px 缝。
-            var acc2x = 0
-            var dstTop = 0
-            for (chunk in strip.chunks) {
-                acc2x += chunk.height
-                val dstBottom = minOf(dstH, (acc2x * factor).roundToInt())
-                if (dstBottom > dstTop) {
-                    Canvas(out).drawBitmap(
-                        chunk,
-                        null,
-                        android.graphics.Rect(0, dstTop, dstW, dstBottom),
-                        paint,
-                    )
+            for ((i, chunk) in strip.chunks.withIndex()) {
+                val owned = strip.chunkRows2x[i]
+                val padTop = minOf(ctx, ownerStart)
+                val dTop = minOf(dstH, (ownerStart * factor).roundToInt())
+                val dBottom = minOf(dstH, ((ownerStart + owned) * factor).roundToInt())
+                if (dBottom > dTop) {
+                    // 块内第 0 行 = 流行 (ownerStart - padTop)；全局映射 dstY = 流行 × factor
+                    matrix.setScale(factor, factor)
+                    matrix.postTranslate(0f, (ownerStart - padTop) * factor)
+                    canvas.save()
+                    canvas.clipRect(0, dTop, dstW, dBottom)
+                    canvas.concat(matrix)
+                    canvas.drawBitmap(chunk, 0f, 0f, paint)
+                    canvas.restore()
                 }
-                dstTop = dstBottom
+                ownerStart += owned
                 if (!chunk.isRecycled) chunk.recycle()
             }
         } catch (t: Throwable) {
@@ -1136,7 +1257,7 @@ object MihonSyEnhancer {
         eu.kanade.tachiyomi.diagnostic.DiagLog.d(
             "Waifu2xSegment",
             "compose chunks=${strip.chunks.size} rows2x=${strip.totalRows2x} " +
-                "out=${out.width}x${out.height} factor=$factor",
+                "out=${out.width}x${out.height} factor=$factor ctx=$ctx",
         )
         return out
     }
