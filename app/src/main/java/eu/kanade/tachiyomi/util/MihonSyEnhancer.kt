@@ -84,8 +84,12 @@ object MihonSyEnhancer {
     /** 长条判据（高/宽比），与解码侧 TachiyomiImageDecoder 的 isTallStrip 同口径（>2.5）。 */
     private const val TALL_STRIP_ASPECT = 2.5f
 
-    /** 段间重叠的最小源行数（覆盖 Vulkan prepadding 18 / LiteRT 10，并给插件模型留余量）。 */
-    private const val MIN_SEGMENT_OVERLAP_ROWS = 64
+    /**
+     * 段间重叠的最小源行数（覆盖 Vulkan prepadding 18 / LiteRT 10，并给插件模型留余量）。
+     * Komiho (2027-01-02)：重叠同时充当段间交叉淡化的混合区（上下各 overlap 行），64 太窄
+     * 会让权重斜坡过陡、且两端仍残留模型边缘伪影，实测可见结合缝 → 提到 128。
+     */
+    private const val MIN_SEGMENT_OVERLAP_ROWS = 128
 
     /**
      * AI 超分档的档位值（ncnn + Vulkan / QNN HTP，固定 2x）。见
@@ -678,13 +682,14 @@ object MihonSyEnhancer {
      *
      * 触发条件见 [canSegmentLongStrip]。把源图按行切成若干段（段间重叠取
      * max([MIN_SEGMENT_OVERLAP_ROWS], 2×模型 padding)），每段独立走
-     * clampGrayForAi（段级）→ [enhanceWithGpu] → neutralizeChroma（段级），再把去掉重叠后的
-     * 有效行 1:1 写进同一张最终位图。段级中间缓冲（灰度/中和数组、段输出位图）把峰值压到与
-     * 现有 36MP 整图路径同量级，而不是整图 52MP/64MP 直接跑。
+     * clampGrayForAi（段级）→ [enhanceWithGpu] → neutralizeChroma（段级）。相邻两段的输出
+     * 在缝合区（±overlap 行）按线性权重交叉淡化后交付，取代原先的硬切 —— 硬切时两段各自的
+     * 模型边缘伪影正好暴露在交界处，实测有可见结合缝。段级中间缓冲（灰度/中和数组、段输出
+     * 位图）把峰值压到与现有 36MP 整图路径同量级，而不是整图 52MP/64MP 直接跑。
      *
      * 防接缝/色差的一致性约束：
      *  - 所有段锁定同一引擎（[Waifu2x.engineFor] 中途变化即丢弃整张结果回原图）；
-     *  - 重叠 ≥ 模型感受野两倍，段边缘只会落在被裁掉的行上；
+     *  - 重叠 ≥ 模型感受野两倍，且交叉淡化区两端各自保有完整 overlap 行的模型上下文；
      *  - 任一段失败/被抢占都回收半成品并返回 null（调用方保持原图），绝不返回半增强结果；
      *  - 面积回缩、capOutputSize 等整图后处理留给调用方在拼接完成后统一做（最终位图会按
      *    36MP 收口：超过 Android 硬件 Canvas 单张位图绘制上限的 200MB 位图会直接崩溃）。
@@ -695,9 +700,9 @@ object MihonSyEnhancer {
         sourceTag: String,
         timing: Waifu2x.Timing?,
         pageIndex: Int,
-        // Komiho (2027-01-01): P1#5 —— 每段推理完成后把保留区交给 sink
-        //（raw、保留区 2x 起始行、2x 行数）。返回 false = 失败/被抢占。
-        sink: (raw: Bitmap, srcTop2x: Int, copyRows2x: Int) -> Unit,
+        // Komiho (2027-01-02): 每次交付一个水平条带（raw、源起始 2x 行、页内目标起始 2x 行、
+        // 2x 行数）。目标行 = 源行 × outScale；条带自上而下、无缝不重叠地覆盖整页 2x 高度。
+        sink: (raw: Bitmap, srcTop2x: Int, dstTop2x: Int, rows2x: Int) -> Unit,
     ): Boolean {
         val width = input.width
         val height = input.height
@@ -726,6 +731,8 @@ object MihonSyEnhancer {
             isDither = false
         }
         val startMs = SystemClock.uptimeMillis()
+        // Komiho (2027-01-02): 上一段在缝合区 ±overlap 的输出（2x），供当前段交叉淡化。
+        var pendingTail: Bitmap? = null
         var engine: Waifu2x.EngineKind? = null
         var waitSum = 0L
         var procSum = 0L
@@ -746,8 +753,6 @@ object MihonSyEnhancer {
                 val inStart = maxOf(0, keepStart - overlap)
                 val inEnd = minOf(height, keepEnd + overlap)
                 val inH = inEnd - inStart
-                val topTrim = keepStart - inStart
-                val keepRows = keepEnd - keepStart
                 val segStartMs = SystemClock.uptimeMillis()
                 var segSrc: Bitmap? = null
                 var segOut: Bitmap? = null
@@ -825,9 +830,71 @@ object MihonSyEnhancer {
                     }
                     retryLossSum += segTiming.retryLossMs
                     mask?.let { neutralizeChroma(raw, it, maskWidth) }
-                    // Komiho (2027-01-01): P1#5 —— 保留区交给 sink（拼接/分块由调用方决定），
-                    // 裁掉顶部重叠；2x 坐标 = 源行 × outScale。
-                    sink(raw, topTrim * outScale, keepRows * outScale)
+                    // Komiho (2027-01-02): 段间交叉淡化 —— 上一段在缝合区 [seam-overlap, seam+overlap)
+                    // 的输出（pendingTail）与当前段同区输出按线性权重混合（上一段权重 1→0），
+                    // 混合后的条带一次性交付；区两端各自保有完整 overlap 行的模型上下文。
+                    val seam = keepStart
+                    if (segIndex > 0) {
+                        val pt = pendingTail
+                        if (pt != null) {
+                            val zoneStart = maxOf(0, seam - overlap)
+                            val zoneEnd = minOf(height, seam + overlap)
+                            val zoneRows2x = (zoneEnd - zoneStart) * outScale
+                            if (zoneRows2x > 0 && pt.height == zoneRows2x) {
+                                val blended = Bitmap.createBitmap(outWidth, zoneRows2x, Bitmap.Config.ARGB_8888)
+                                val bc = Canvas(blended)
+                                bc.drawBitmap(pt, 0f, 0f, copyPaint)
+                                val curTop2x = (zoneStart - inStart) * outScale
+                                val ramp = zoneRows2x - 1
+                                for (r in 0 until zoneRows2x) {
+                                    copyPaint.alpha = if (ramp <= 0) 255 else ((r * 255f) / ramp).roundToInt().coerceIn(0, 255)
+                                    bc.drawBitmap(
+                                        raw,
+                                        Rect(0, curTop2x + r, outWidth, curTop2x + r + 1),
+                                        Rect(0, r, outWidth, r + 1),
+                                        copyPaint,
+                                    )
+                                }
+                                copyPaint.alpha = 255
+                                sink(blended, 0, zoneStart * outScale, zoneRows2x)
+                                blended.recycle()
+                                eu.kanade.tachiyomi.diagnostic.DiagLog.d(
+                                    "Waifu2xSegment",
+                                    "page=$pageIndex seg=${segIndex + 1}/$plannedSegments " +
+                                        "blend zone=[$zoneStart,$zoneEnd) rows2x=$zoneRows2x",
+                                )
+                            }
+                            pt.recycle()
+                            pendingTail = null
+                        }
+                    }
+                    // 缝合区之下、下一段缝合区之上的保留区按页内绝对坐标交付。
+                    val deliverStart = if (segIndex == 0) keepStart else minOf(height, seam + overlap)
+                    val deliverEnd = if (keepEnd < height) maxOf(deliverStart, keepEnd - overlap) else keepEnd
+                    if (deliverEnd > deliverStart) {
+                        sink(
+                            raw,
+                            (deliverStart - inStart) * outScale,
+                            deliverStart * outScale,
+                            (deliverEnd - deliverStart) * outScale,
+                        )
+                    }
+                    // 为下一道缝合留出 ±overlap 的输出条（本段 raw 在 finally 回收，先拷出）。
+                    if (keepEnd < height) {
+                        val zStart = maxOf(0, keepEnd - overlap)
+                        val zEnd = minOf(height, keepEnd + overlap)
+                        val zRows2x = (zEnd - zStart) * outScale
+                        val tailTop2x = (zStart - inStart) * outScale
+                        val tail = Bitmap.createBitmap(outWidth, zRows2x, Bitmap.Config.ARGB_8888)
+                        Canvas(tail).drawBitmap(
+                            raw,
+                            Rect(0, tailTop2x, outWidth, tailTop2x + zRows2x),
+                            Rect(0, 0, outWidth, zRows2x),
+                            copyPaint,
+                        )
+                        pendingTail?.recycle()
+                        pendingTail = tail
+                    }
                     eu.kanade.tachiyomi.diagnostic.DiagLog.d(
                         "Waifu2xSegment",
                         "page=$pageIndex seg=${segIndex + 1}/$plannedSegments " +
@@ -861,6 +928,9 @@ object MihonSyEnhancer {
                 "page=$pageIndex abort reason=exception ${t.javaClass.simpleName}",
             )
             return false
+        } finally {
+            pendingTail?.recycle()
+            pendingTail = null
         }
     }
 
@@ -940,11 +1010,11 @@ object MihonSyEnhancer {
             )
             return null
         }
-        val ok = enhanceSegmentedStripBands(input, preferences, sourceTag, timing, pageIndex) { raw, srcTop2x, copyRows2x ->
+        val ok = enhanceSegmentedStripBands(input, preferences, sourceTag, timing, pageIndex) { raw, srcTop2x, dstTop2x, rows2x ->
             Canvas(outputBitmap).drawBitmap(
                 raw,
-                Rect(0, srcTop2x, input.width * outScale, srcTop2x + copyRows2x),
-                Rect(0, srcTop2x, input.width * outScale, srcTop2x + copyRows2x),
+                Rect(0, srcTop2x, input.width * outScale, srcTop2x + rows2x),
+                Rect(0, dstTop2x, input.width * outScale, dstTop2x + rows2x),
                 copyPaint,
             )
         }
@@ -973,9 +1043,9 @@ object MihonSyEnhancer {
             isAntiAlias = false
             isDither = false
         }
-        val ok = enhanceSegmentedStripBands(input, preferences, sourceTag, timing, pageIndex) { raw, srcTop2x, copyRows2x ->
+        val ok = enhanceSegmentedStripBands(input, preferences, sourceTag, timing, pageIndex) { raw, srcTop2x, _, rows2x ->
             var srcOff = srcTop2x
-            var left = copyRows2x
+            var left = rows2x
             while (left > 0) {
                 val pieceRows = minOf(left, maxChunkRows2x)
                 // 分配失败会抛出并由 bands 的 catch 收口（记 abort、返回 false）。
@@ -996,7 +1066,7 @@ object MihonSyEnhancer {
             chunks.forEach { runCatching { it.recycle() } }
             return null
         }
-        return StripChunks(chunks, rows, input.height * outScale)
+        return StripChunks(chunks, rows, rows.sum())
     }
 
     /**
@@ -1040,17 +1110,23 @@ object MihonSyEnhancer {
             return null
         }
         val paint = Paint().apply { isFilterBitmap = true }
-        var dstTop = 0f
         try {
+            // Komiho (2027-01-02): 整数快照边界 —— 每块的目标底行由「累计 2x 行数 × factor」
+            // 四舍五入得出，相邻块共享同一条边界行，消除浮点累积在块交界留下的 1px 缝。
+            var acc2x = 0
+            var dstTop = 0
             for (chunk in strip.chunks) {
-                val dstChunkH = chunk.height * factor
-                Canvas(out).drawBitmap(
-                    chunk,
-                    null,
-                    android.graphics.RectF(0f, dstTop, dstW.toFloat(), dstTop + dstChunkH),
-                    paint,
-                )
-                dstTop += dstChunkH
+                acc2x += chunk.height
+                val dstBottom = minOf(dstH, (acc2x * factor).roundToInt())
+                if (dstBottom > dstTop) {
+                    Canvas(out).drawBitmap(
+                        chunk,
+                        null,
+                        android.graphics.Rect(0, dstTop, dstW, dstBottom),
+                        paint,
+                    )
+                }
+                dstTop = dstBottom
                 if (!chunk.isRecycled) chunk.recycle()
             }
         } catch (t: Throwable) {
