@@ -1769,7 +1769,7 @@ class WebtoonViewer(
         val missing = synchronized(panelBitmapLock) {
             if (!panelBitmapCacheOpen) return
             targets.filter {
-                it !in panelChunkCache && it !in panelEnhancedCache && it !in panelRawCache
+                !panelChunkCache.containsKey(it) && it !in panelEnhancedCache && it !in panelRawCache
             }
         }
         if (missing.isEmpty()) return
@@ -1782,7 +1782,7 @@ class WebtoonViewer(
                 currentCoroutineContext().ensureActive()
                 val exists = synchronized(panelBitmapLock) {
                     !panelBitmapCacheOpen ||
-                        pageIndex in panelChunkCache ||
+                        panelChunkCache.containsKey(pageIndex) ||
                         pageIndex in panelEnhancedCache ||
                         pageIndex in panelRawCache
                 }
