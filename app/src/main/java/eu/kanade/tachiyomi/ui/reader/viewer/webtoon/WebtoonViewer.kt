@@ -153,6 +153,7 @@ class WebtoonViewer(
     /** 退出分镜时记住的分镜标识与格内滚动，供再次进入时回到同一位置。 */
     private var lastPanelAnchor: PanelAnchorState? = null
     private var pendingPanelScrollY: Float? = null
+    private var panelLoadRetries = 0
     private val panelDeferredRecycles = ArrayList<Bitmap>()
 
     /**
@@ -746,6 +747,7 @@ class WebtoonViewer(
         if (!panelModeActive || index !in panels.indices) return
         if (panelTransitionPage != null && allowChapterTransition) return
         val previousPanelIndex = currentPanelIndex
+        if (index != previousPanelIndex) panelLoadRetries = 0
         if (allowChapterTransition && previousPanelIndex in panels.indices && index != previousPanelIndex) {
             val oldChapter = panelPages.getOrNull(panels[previousPanelIndex].startPageIndex)?.chapter
             val newChapter = panelPages.getOrNull(panels[index].startPageIndex)?.chapter
@@ -794,6 +796,7 @@ class WebtoonViewer(
                 style = style,
             )
             applyPendingPanelScrollY()
+            panelLoadRetries = 0
             updatePanelEnhanceStatus(panel)
             notifyPanelPageLoaded(panel)
             trimPanelCachesForPanel(panel)
@@ -826,12 +829,25 @@ class WebtoonViewer(
                     } else if (!panelOverlay.hasDisplayContent) {
                         panelOverlay.showLoading()
                     }
+                    // 跨页分镜缺页时稍后重试，避免停在空白/残片。
+                    if (panelModeActive && currentPanelIndex == index &&
+                        panelLoadRetries < PANEL_LOAD_MAX_RETRIES
+                    ) {
+                        panelLoadRetries++
+                        scope.launch {
+                            delay(PANEL_LOAD_RETRY_DELAY_MS)
+                            if (panelModeActive && currentPanelIndex == index) {
+                                showWebtoonPanel(index, allowChapterTransition = false)
+                            }
+                        }
+                    }
                     return@withUIContext
                 }
                 // 原图解码期间后台超分可能已经完成，显示前再取一次缓存里的最新结果。
                 val finalRender = buildPanelRenderFromCache(panel) ?: render
                 panelTransitionActive = panelOverlay.showPanel(finalRender)
                 applyPendingPanelScrollY()
+                panelLoadRetries = 0
                 updatePanelEnhanceStatus(panel)
                 notifyPanelPageLoaded(panel)
                 trimPanelCachesForPanel(panel)
@@ -1020,6 +1036,8 @@ class WebtoonViewer(
                 )
             }
         }
+        // 跨页分镜必须所有切片齐全才能显示，缺页时宁可等齐也不要只显示其中一页的残片。
+        if (result.size != panel.slices.size) return emptyList()
         return result
     }
 
@@ -2371,6 +2389,9 @@ private const val DOUBLE_TAP_ROLLBACK_WINDOW_MS = 350L
 
 /** 条漫分镜按需加载相邻页的等待上限，避免网络/解码异常时永远停在“加载中”。 */
 private const val PANEL_PAGE_LOAD_TIMEOUT_MS = 15_000L
+/** 分镜缺页导致无法绘制时的重试次数与间隔。 */
+private const val PANEL_LOAD_MAX_RETRIES = 3
+private const val PANEL_LOAD_RETRY_DELAY_MS = 400L
 
 /** 分镜模式内复用的超分页缓存数：每页位图在超分后就地替换原图，只占一份内存。 */
 private const val PANEL_ENHANCED_CACHE_LIMIT = 3

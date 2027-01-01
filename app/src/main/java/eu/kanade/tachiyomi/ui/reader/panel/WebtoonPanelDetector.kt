@@ -64,8 +64,8 @@ object WebtoonPanelDetector {
     private const val EDGE_BG_TOLERANCE = 40
     /** 中性色背景（白/灰/黑）的色度容差。 */
     private const val NEUTRAL_ROW_CHROMA_TOLERANCE = 28
-    /** 非中性纯色背景在整段空白里允许的颜色波动；超过则视为渐变画面而不是纯色底。 */
-    private const val COLOR_STABLE_TOLERANCE = 18
+    /** 非中性纯色背景在整段空白里允许的颜色波动；必须很小，否则天空等缓慢渐变画面会被误判成空白间隔。 */
+    private const val COLOR_STABLE_TOLERANCE = 8
     /** 面板水平边框：连续深色像素达到页面宽度的该比例即视为一条边框线。 */
     private const val BORDER_MIN_RUN_RATIO = 0.28f
     private const val BORDER_DARK_LUMA = 115
@@ -282,10 +282,14 @@ object WebtoonPanelDetector {
             }
             scanY = if (end > scanY) end else scanY + 1
         }
-        // 页首/页尾的整行均匀渐变（如白底过渡到黑底的页边）同属页边留白，只用于裁掉页边；
-        // 分镜内部的渐变画面仍按内容保留，避免被逐行判成空白而切碎分镜。
+        // 页首/页尾的整行均匀中性渐变（白→黑页边）才按页边留白裁掉；
+        // 彩色渐变画面（如天空）不是页边留白，避免被裁掉或影响跨页合并。
         for (y in 0 until height) {
-            if (uniformRows[y]) edgeBlankRows[y] = true
+            val chroma = maxOf(meanRowsR[y], meanRowsG[y], meanRowsB[y]) -
+                minOf(meanRowsR[y], meanRowsG[y], meanRowsB[y])
+            if (uniformRows[y] && chroma <= NEUTRAL_ROW_CHROMA_TOLERANCE) {
+                edgeBlankRows[y] = true
+            }
         }
         // 带竖直边框的框内行（文字框/对话框/面板内部）不能被当成空白间隔切开，
         // 否则大字留白会把框内文字切碎并丢掉上下框线。
