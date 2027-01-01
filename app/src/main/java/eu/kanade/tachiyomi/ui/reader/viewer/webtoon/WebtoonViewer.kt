@@ -157,6 +157,8 @@ class WebtoonViewer(
     private val panelPendingPages = LinkedHashSet<Int>()
     private val panelWantedPages = HashSet<Int>()
     private var panelEnhanceInFlight = -1
+    /** Komiho (2027-01-02): 分镜补算在途页（避免退出重进后新旧 worker 对同一页并发重复推理）。 */
+    private val panelDecodingPages = HashSet<ReaderPage>()
     private var panelEnhanceJob: Job? = null
     private var panelEnhanceSignal: Channel<Unit>? = null
     private val panelHandoffBitmaps = HashMap<ReaderPage, Bitmap>()
@@ -1625,55 +1627,103 @@ class WebtoonViewer(
             }
             if (holder.isDecodePending()) return
         }
-        val decoded = withIOContext {
-            decodePanelEnhancedPage(page, pageIndex, cropBorders, cropAggressive, profiles, pageWidth)
-        } ?: return
-        if (decoded.chunks != null) {
+        var decoded: PanelEnhancedDecode? = null
+        if (!panelDecodingPages.add(page)) return
+        try {
+            decoded = withIOContext {
+                decodePanelEnhancedPage(page, pageIndex, cropBorders, cropAggressive, profiles, pageWidth)
+            }
+        } finally {
+            panelDecodingPages.remove(page)
+        }
+        val result = decoded ?: return
+        // decode 期间分镜可能已退出/重进/翻页：按页对象重新定位当前 panelPages 下标，
+        // 不再需要（分镜已关或该页不在预取窗口）时转入 handoff，别把刚算完的推理结果丢掉。
+        val currentIndex = panelPages.indexOf(page)
+        if (result.chunks != null) {
             // Komiho (2027-01-02): 超长页分镜补算产出的是块列表（走分块槽，无整页拼合）。
-            val stillNeeded = synchronized(panelBitmapLock) {
-                panelBitmapCacheOpen && pageIndex in panelWantedPages
+            val stillNeeded = currentIndex >= 0 && synchronized(panelBitmapLock) {
+                panelBitmapCacheOpen && currentIndex in panelWantedPages
             }
             if (stillNeeded) {
                 var storedStrip: eu.kanade.tachiyomi.util.MihonSyEnhancer.StripChunks? = null
                 synchronized(panelBitmapLock) {
                     if (panelBitmapCacheOpen) {
                         if (panelChunkCache.size > 16) panelChunkCache.clear()
-                        panelChunkCache[pageIndex] = decoded.chunks
-                        storedStrip = decoded.chunks
+                        panelChunkCache[currentIndex] = result.chunks
+                        storedStrip = result.chunks
                     }
                 }
                 if (storedStrip != null) {
                     if (panelEnhanceStatusEnabled()) {
-                        panelEnhanceStatusByPage[pageIndex] = panelEnhanceStatusText(decoded)
+                        panelEnhanceStatusByPage[currentIndex] = panelEnhanceStatusText(result)
                     }
-                    refreshCurrentPanelAfterEnhance(pageIndex)
+                    refreshCurrentPanelAfterEnhance(currentIndex)
+                    return
                 }
+            }
+            if (!panelModeActive || currentIndex < 0) {
+                salvagePanelDecodeResult(page, result)
             }
             return
         }
-        val bitmap = decoded.bitmap ?: return
+        val bitmap = result.bitmap ?: return
         var stored: Bitmap? = null
         try {
-            currentCoroutineContext().ensureActive()
-            val stillNeeded = synchronized(panelBitmapLock) {
-                panelBitmapCacheOpen && pageIndex in panelWantedPages
+            val stillNeeded = currentIndex >= 0 && synchronized(panelBitmapLock) {
+                panelBitmapCacheOpen && currentIndex in panelWantedPages
             }
-            if (stillNeeded) {
-                stored = storePanelBitmap(panelEnhancedCache, pageIndex, bitmap)
+            if (stillNeeded && panelModeActive) {
+                stored = storePanelBitmap(panelEnhancedCache, currentIndex, bitmap)
                 if (stored != null) {
                     if (panelEnhanceStatusEnabled()) {
-                        panelEnhanceStatusByPage[pageIndex] = panelEnhanceStatusText(decoded)
+                        panelEnhanceStatusByPage[currentIndex] = panelEnhanceStatusText(result)
                     }
                     val keep = synchronized(panelBitmapLock) { panelWantedPages.toSet() }
                     trimPanelBitmapCache(panelEnhancedCache, PANEL_ENHANCED_CACHE_LIMIT, keep)
                     evictRawForEnhancedPages()
-                    refreshCurrentPanelAfterEnhance(pageIndex)
+                    refreshCurrentPanelAfterEnhance(currentIndex)
+                    return
                 }
+            }
+            if (!panelModeActive || currentIndex < 0) {
+                salvagePanelDecodeResult(page, result)
+                // handoff 已接管或丢弃该位图，finally 不再回收。
+                stored = bitmap
             }
         } finally {
             if (stored == null && !bitmap.isRecycled) {
                 runCatching { bitmap.recycle() }
             }
+        }
+    }
+
+    /**
+     * Komiho (2027-01-02): 分镜补算完成时若已退出分镜，把结果转入 handoff（块列表/整页位图），
+     * holder 绑定该页或下次进分镜可直接复用，避免退出/重进把同一页再推理一遍。
+     */
+    private fun salvagePanelDecodeResult(page: ReaderPage, decoded: PanelEnhancedDecode) {
+        val chunks = decoded.chunks
+        if (chunks != null) {
+            if (panelHandoffStrips.size >= PANEL_ADOPT_MAX_PAGES) {
+                panelHandoffStrips.keys.firstOrNull()?.let { panelHandoffStrips.remove(it) }
+            }
+            panelHandoffStrips[page] = chunks
+            return
+        }
+        val bitmap = decoded.bitmap ?: return
+        if (bitmap.isRecycled) return
+        synchronized(panelBitmapLock) {
+            if (panelHandoffBitmaps.size >= PANEL_ADOPT_MAX_PAGES) {
+                runCatching { bitmap.recycle() }
+                return
+            }
+            panelHandoffBitmaps.remove(page)?.let { old ->
+                if (old !== bitmap) releasePanelBitmap(old)
+            }
+            panelHandoffBitmaps[page] = bitmap
+            if (decoded.enhanced) panelHandoffEnhancedPages += page
+            else panelHandoffEnhancedPages -= page
         }
     }
 
@@ -2128,11 +2178,12 @@ class WebtoonViewer(
     }
 
     private fun cancelPanelEnhanceWorker() {
-        val job = panelEnhanceJob
-        panelEnhanceJob = null
-        job?.cancel()
         val signal = panelEnhanceSignal
         panelEnhanceSignal = null
+        panelEnhanceJob = null
+        // Komiho (2027-01-02): 不取消在途 worker job —— 正在跑的 decode 会继续收尾，结果由
+        // enhancePanelPage 收编或转入 handoff；job 收到关闭的 signal / 看到 !panelModeActive 自行退出。
+        // 取消 job 会把已经跑完的推理结果丢掉，退出/重进后再对同一页重跑一遍 NPU。
         signal?.close()
     }
 
