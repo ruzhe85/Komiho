@@ -130,6 +130,8 @@ class WebtoonViewer(
     private var panelDetectJob: Job? = null
     private var panelExtendJob: Job? = null
     private var panelLoadJob: Job? = null
+    /** Komiho (2027-01-02): 当前格原地刷新（增强结果落地替换切片，不重置滚动）。 */
+    private var panelRefreshJob: Job? = null
     private var panelExtending = false
     private var pendingPanelStep = 0
     private val panelPages = ArrayList<ReaderPage>()
@@ -871,6 +873,8 @@ class WebtoonViewer(
         panelExtendJob?.cancel()
         panelExtendJob = null
         panelLoadJob?.cancel()
+        panelRefreshJob?.cancel()
+        panelRefreshJob = null
         val sessionId = ++panelSessionId
         panelDetectJob = scope.launch {
             val cached = HashMap(panelProfiles)
@@ -2065,8 +2069,9 @@ class WebtoonViewer(
         if (panel.slices.none { it.pageIndex == pageIndex }) return
         if (panel.slices.any { panelChunkCache.containsKey(it.pageIndex) }) {
             // Komiho (2027-01-02): 含块页的切片要从 HARDWARE 块裁出（拷贝不能放主线程），
-            // 与切格路径一致走异步重建；等结果期间保留当前画面。
-            showWebtoonPanel(currentPanelIndex, allowChapterTransition = false)
+            // 走异步原地刷新：构建完成后 updatePanel 直接替换画面，保留当前格内滚动位置，
+            // 不再走 showWebtoonPanel（那会把 scrollY 重置回格首，表现为增强完成后画面跳回起点）。
+            reloadCurrentPanelInPlace(panel, currentPanelIndex)
             return
         }
         val render = buildPanelRenderFromCache(panel) ?: return
@@ -2074,6 +2079,30 @@ class WebtoonViewer(
         updatePanelEnhanceStatus(panel)
         notifyPanelPageLoaded(panel)
         trimPanelCachesForPanel(panel)
+    }
+
+    /**
+     * Komiho (2027-01-02): 当前分镜原地刷新（增强/收编结果落地后替换切片）。
+     * 与切格路径不同：不重置滚动位置、不触发切换动画/加载态，用 [WebtoonPanelOverlayView.updatePanel]。
+     */
+    private fun reloadCurrentPanelInPlace(panel: WebtoonPanel, index: Int) {
+        val crop = panelCropBorders()
+        val aggressive = panelCropAggressive()
+        val pageWidth = panelPageWidthPx()
+        panelRefreshJob?.cancel()
+        panelRefreshJob = scope.launch {
+            val render = withIOContext {
+                loadPanelRenderSlices(panel, crop, aggressive, pageWidth)
+            }
+            withUIContext {
+                if (!panelModeActive || currentPanelIndex != index) return@withUIContext
+                if (render.isEmpty()) return@withUIContext
+                panelOverlay.updatePanel(render)
+                updatePanelEnhanceStatus(panel)
+                notifyPanelPageLoaded(panel)
+                trimPanelCachesForPanel(panel)
+            }
+        }
     }
 
     private fun releasePanelBitmap(bitmap: Bitmap) {
@@ -2880,6 +2909,8 @@ class WebtoonViewer(
         panelExtendJob = null
         panelLoadJob?.cancel()
         panelLoadJob = null
+        panelRefreshJob?.cancel()
+        panelRefreshJob = null
         panelOverlay.hide()
         if (handOffEnhanced) collectVisibleHolderBitmapsForExit()
         closePanelBitmapCache(handOffEnhanced)
