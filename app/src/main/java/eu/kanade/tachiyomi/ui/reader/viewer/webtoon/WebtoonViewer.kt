@@ -1029,21 +1029,25 @@ class WebtoonViewer(
             activity.onPageSelected(progressPage)
         }
         panelLoadJob?.cancel()
+        // Komiho (2027-01-02): 分镜切换动画参数提到分支外 —— 含块页的分镜（分块长页）走异步
+        // 渲染分支，此前异步完成时 showPanel(finalRender) 没传 direction/duration，导致所有
+        // 分块页分镜切换没有滑动/覆盖动画（P3 分块渲染异步化后一直如此）。
+        val direction = when {
+            previousPanelIndex < 0 -> 0
+            index > previousPanelIndex -> 1
+            index < previousPanelIndex -> -1
+            else -> 0
+        }
+        val (animDuration, animStyle) = panelSwitchAnimationSpec()
+        val durationMs = if (direction != 0) animDuration else 0
         // 缓存命中时同步显示，避免每次切格都闪「检测分镜…」或黑屏。
         val cached = buildPanelRenderFromCache(panel)
         if (cached != null) {
-            val direction = when {
-                previousPanelIndex < 0 -> 0
-                index > previousPanelIndex -> 1
-                index < previousPanelIndex -> -1
-                else -> 0
-            }
-            val (duration, style) = panelSwitchAnimationSpec()
             panelTransitionActive = panelOverlay.showPanel(
                 cached,
                 direction = direction,
-                durationMs = if (direction != 0) duration else 0,
-                style = style,
+                durationMs = durationMs,
+                style = animStyle,
             )
             applyPendingPanelScrollY()
             panelLoadRetries = 0
@@ -1076,7 +1080,12 @@ class WebtoonViewer(
                 if (render.isEmpty()) {
                     val cached = buildPanelRenderFromCache(panel)
                     if (cached != null) {
-                        panelTransitionActive = panelOverlay.showPanel(cached)
+                        panelTransitionActive = panelOverlay.showPanel(
+                            cached,
+                            direction = direction,
+                            durationMs = durationMs,
+                            style = animStyle,
+                        )
                         updatePanelEnhanceStatus(panel)
                         notifyPanelPageLoaded(panel)
                         trimPanelCachesForPanel(panel)
@@ -1099,7 +1108,12 @@ class WebtoonViewer(
                 }
                 // 原图解码期间后台超分可能已经完成，显示前再取一次缓存里的最新结果。
                 val finalRender = buildPanelRenderFromCache(panel) ?: render
-                panelTransitionActive = panelOverlay.showPanel(finalRender)
+                panelTransitionActive = panelOverlay.showPanel(
+                    finalRender,
+                    direction = direction,
+                    durationMs = durationMs,
+                    style = animStyle,
+                )
                 applyPendingPanelScrollY()
                 panelLoadRetries = 0
                 updatePanelEnhanceStatus(panel)
