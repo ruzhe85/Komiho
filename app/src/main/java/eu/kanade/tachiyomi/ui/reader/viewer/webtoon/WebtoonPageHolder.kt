@@ -81,6 +81,9 @@ class WebtoonPageHolder(
      * 由分镜自己的解码/增强路径负责，P3 再做分镜按块映射）。 */
     fun isChunkDisplay(): Boolean = frame.isChunkDisplay
 
+    /** P3：分镜直接消费的块列表（chunk 页非空）。 */
+    fun panelStrip(): eu.kanade.tachiyomi.util.MihonSyEnhancer.StripChunks? = frame.panelStrip
+
     /**
      * Komiho (2027-01-01): P1#4 缓存键的视图尺寸桶 —— 旋转 / 分屏 / 折叠屏展开后尺寸变化，
      * 键不同 → 不会复用按旧视图尺寸生成的位图（areaDownscale 依赖视图尺寸）。

@@ -105,6 +105,10 @@ open class ReaderPageImageView @JvmOverloads constructor(
     val isChunkDisplay: Boolean
         get() = chunkedStrip != null
 
+    /** P3：分镜直接消费的块列表（chunk 模式下非空；不拼合整页、不跑 NPU）。 */
+    val panelStrip: StripChunks?
+        get() = chunkedStrip
+
     /** chunk 模式的显示高度（按给定条目宽度换算整页高）。 */
     fun chunkDisplayHeight(viewWidth: Int): Int {
         val strip = chunkedStrip ?: return 0

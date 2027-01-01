@@ -145,6 +145,11 @@ class WebtoonViewer(
     private val panelRawCache = LinkedHashMap<Int, Bitmap>()
     private val panelEnhancedCache = LinkedHashMap<Int, Bitmap>()
     private var panelBitmapCacheOpen = false
+
+    // Komiho (2027-01-02): P3 —— 分镜直接消费 chunk 页的块列表（收编自 holder 的 chunkedStrip），
+    // 切片从块裁剪成 owned 小位图：分镜零 NPU、零 137MB 整页拼合。随 startPanelMode 清空。
+    private val panelChunkCache =
+        java.util.concurrent.ConcurrentHashMap<Int, eu.kanade.tachiyomi.util.MihonSyEnhancer.StripChunks>()
     private val panelPendingPages = LinkedHashSet<Int>()
     private val panelWantedPages = HashSet<Int>()
     private var panelEnhanceInFlight = -1
@@ -695,6 +700,7 @@ class WebtoonViewer(
         restoreAnchor: PanelAnchorState? = null,
     ) {
         panelPages.clear()
+        panelChunkCache.clear()
         panelPages.addAll(pages)
         panelChapterBreaks.clear()
         panelPreloadRequestedChapter = null
@@ -1061,6 +1067,8 @@ class WebtoonViewer(
         val bitmaps = HashMap<Int, Bitmap?>()
         for (slice in panel.slices) {
             if (slice.pageIndex in bitmaps) continue
+            // Komiho (2027-01-02): P3 —— chunk 页由 buildPanelRenderSlices 直接从块裁剪，不解码。
+            if (panelChunkCache.containsKey(slice.pageIndex)) continue
             val cached = synchronized(panelBitmapLock) {
                 if (!panelBitmapCacheOpen) null
                 else if (useEnhanced) {
@@ -1097,6 +1105,86 @@ class WebtoonViewer(
         val result = ArrayList<WebtoonPanelRenderSlice>()
         val lastIndex = panel.slices.lastIndex
         for ((index, slice) in panel.slices.withIndex()) {
+            // Komiho (2027-01-02): P3 —— chunk 页直接从块裁剪出 owned 小切片（坐标 = 整页 2x
+            // 空间 (chunkWidth, totalRows2x)），零 NPU、零整页拼合；overlay/缓存层零改动。
+            val chunkStrip = panelChunkCache[slice.pageIndex]
+            if (chunkStrip != null) {
+                val chunks = chunkStrip.chunks
+                val rows2x = chunkStrip.chunkRows2x
+                val totalH = chunkStrip.totalRows2x
+                val fullW = chunks.firstOrNull()?.width ?: 0
+                if (fullW > 0 && totalH > 0) {
+                    val l = (slice.left * fullW).toInt().coerceIn(0, fullW - 1)
+                    val r = (slice.right * fullW).toInt().coerceIn(l + 1, fullW)
+                    var t = (slice.top * totalH).toInt().coerceIn(0, totalH - 1)
+                    var b = (slice.bottom * totalH).toInt().coerceIn(t + 1, totalH)
+                    // Komiho (2027-01-02): 跨页拼缝裁行 —— 块是 HARDWARE 读不了像素，按检测
+                    // 阶段预览行标记（profile.blankRows）沿缝向内裁近白行（与 isSeamBlankRow
+                    // 的 HARDWARE 回退同口径，坐标按 2x 页高 totalH 映射）。
+                    if (lastIndex > 0) {
+                        val profile = panelProfiles[slice.pageIndex]
+                        if (profile != null && profile.height > 0 && profile.blankRows.isNotEmpty()) {
+                            val maxTrim = ((fullW * PANEL_SEAM_TRIM_MAX_PREVIEW_ROWS) /
+                                WebtoonPanelDetector.PREVIEW_WIDTH).toInt().coerceAtLeast(1)
+                            val isBlankAt = { y: Int ->
+                                val py = ((y.toLong() * profile.height) / totalH).toInt()
+                                    .coerceIn(0, profile.blankRows.size - 1)
+                                profile.blankRows[py]
+                            }
+                            if (index > 0) {
+                                var trimmed = 0
+                                while (t < b - 1 && trimmed < maxTrim && isBlankAt(t)) {
+                                    t++
+                                    trimmed++
+                                }
+                            }
+                            if (index < lastIndex) {
+                                var trimmed = 0
+                                while (b > t + 1 && trimmed < maxTrim && isBlankAt(b - 1)) {
+                                    b--
+                                    trimmed++
+                                }
+                            }
+                        }
+                    }
+                    val outW = r - l
+                    val outH = b - t
+                    val out = try {
+                        android.graphics.Bitmap.createBitmap(outW, outH, android.graphics.Bitmap.Config.ARGB_8888)
+                    } catch (err: Throwable) {
+                        null
+                    }
+                    if (out != null) {
+                        val cv = android.graphics.Canvas(out)
+                        val pt = android.graphics.Paint().apply {
+                            isFilterBitmap = false; isAntiAlias = false; isDither = false
+                        }
+                        var cTop = 0
+                        for (ci in chunks.indices) {
+                            val c = chunks[ci]
+                            val cr = rows2x.getOrElse(ci) { c.height }
+                            val cEnd = cTop + cr
+                            val segS = maxOf(t, cTop)
+                            val segE = minOf(b, cEnd)
+                            if (segE > segS && !c.isRecycled) {
+                                cv.drawBitmap(
+                                    c,
+                                    android.graphics.Rect(l, segS - cTop, r, segE - cTop),
+                                    android.graphics.Rect(0, segS - t, outW, segE - t),
+                                    pt,
+                                )
+                            }
+                            cTop = cEnd
+                        }
+                        result += WebtoonPanelRenderSlice(
+                            bitmap = out,
+                            src = android.graphics.RectF(0f, 0f, outW.toFloat(), outH.toFloat()),
+                            owned = true,
+                        )
+                    }
+                }
+                continue
+            }
             val bitmap = bitmaps[slice.pageIndex] ?: continue
             if (bitmap.isRecycled || bitmap.width <= 0 || bitmap.height <= 0) continue
             val left = (slice.left * bitmap.width).toInt().coerceIn(0, bitmap.width - 1)
@@ -1313,7 +1401,8 @@ class WebtoonViewer(
             val displayedEnhanced = synchronized(panelBitmapLock) {
                 panelBitmapCacheOpen &&
                     pages.isNotEmpty() &&
-                    pages.all { panelEnhancedCache.containsKey(it) }
+                    // Komiho (2027-01-02): P3 —— chunk 页的块列表已是增强终态，同样算 enhanced。
+                    pages.all { panelEnhancedCache.containsKey(it) || panelChunkCache.containsKey(it) }
             }
             if (!displayedEnhanced) {
                 // 超分尚未完成的原图占位阶段
@@ -1439,6 +1528,8 @@ class WebtoonViewer(
 
     private suspend fun enhancePanelPage(pageIndex: Int) {
         if (!panelModeActive) return
+        // Komiho (2027-01-02): P3 —— chunk 页已是增强终态（切片从块裁剪），分镜不得再跑 NPU。
+        if (panelChunkCache.containsKey(pageIndex)) return
         val page = panelPages.getOrNull(pageIndex) ?: return
         val cropBorders = panelCropBorders()
         val cropAggressive = panelCropAggressive()
@@ -1730,6 +1821,7 @@ class WebtoonViewer(
         val old = ArrayList<Bitmap>()
         synchronized(panelBitmapLock) {
             panelBitmapCacheOpen = false
+            panelChunkCache.clear()
             panelPendingPages.clear()
             panelWantedPages.clear()
             panelEnhanceInFlight = -1
@@ -1820,10 +1912,19 @@ class WebtoonViewer(
         var filed = 0
         for (holder in holders) {
             holder.suspendForPanelMode()
-            // Komiho (2027-01-02): P1#5-P2 —— 分块显示的页不进分镜收编（整页是 5 块位图，
-            // 没有单张整页位图可收编），由分镜自己的解码/增强路径负责（P3 按块映射）。
-            if (holder.isChunkDisplay()) continue
             val page = holder.boundPage()
+            // Komiho (2027-01-02): P3 —— chunk 页直接收编块列表（切片从块裁剪，零 NPU、
+            // 零整页拼合）；不进 panelEnhancedCache/panelRawCache。
+            if (holder.isChunkDisplay()) {
+                val strip = holder.panelStrip()
+                if (page != null && strip != null) {
+                    synchronized(panelBitmapLock) {
+                        if (panelChunkCache.size > 16) panelChunkCache.clear()
+                        panelChunkCache[page.index] = strip
+                    }
+                }
+                continue
+            }
             val bitmap = holder.displayedBitmap()
             if (page == null || bitmap == null) continue
             if (filed >= PANEL_ADOPT_MAX_PAGES) continue
