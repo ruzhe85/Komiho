@@ -15,7 +15,7 @@ import eu.kanade.tachiyomi.util.MihonSyEnhancer
  *  - 键 = ReaderPage 身份（章节重载生成新对象，自然失效）+ 结果类别（单图 / 分块列表）
  *    + 视图尺寸桶（旋转/分屏/折叠屏展开后尺寸变 → 键不同，不会复用错尺寸的位图）
  *    + [enhancementCacheKey] 指纹；
- *  - 字节预算 LRU（accessOrder）：条漫增强图 22.5MB 级，分块页整页约 230MB，按字节计而非
+ *  - 字节预算 LRU（accessOrder）：条漫增强图 22.5MB 级，分块页整页约 230.9MB，按字节计而非
  *    「张数」；单图准入 ≤ budget/2，分块列表准入 ≤ budget（块本身已有 CHUNK_MAX_BYTES 硬上限）；
  *  - 指纹变化整体作废（旧条目不可能再命中，防死条目占预算）；
  *  - 位图只移除引用、绝不显式 recycle —— 与全项目「Coil 位图靠 GC」约定一致，
@@ -267,10 +267,11 @@ class WebtoonEnhancedBitmapCache(
         private const val KIND_CHUNKS = 1
 
         /**
-         * Komiho (2027-01-02): P4 —— 预算 512MiB。分块页整页约 230MB，需要能装下 2 页以上；
-         * 单图/分块页结果的驻留总量由 WebtoonViewer 的统一账本总预算（1.5GB）统筹，
-         * 本缓存是其中一层（其余由 holder/分镜缓存/handoff 持有）。
+         * Komiho (2027-01-02): P4 —— 预算 1GiB。分块页整页约 230.9MB（实测 230,889,472B），
+         * 512MiB 只装得下 2 页，顺序阅读时每次 putChunks 都触发淘汰、命中率恒 0；1GiB 可驻留
+         * 约 4 页，覆盖当前屏附近回滚。总驻留量由 WebtoonViewer 统一账本（1.5GB）统筹，
+         * 本缓存超预算时由 [trimToBytes] 兜底收缩。
          */
-        private fun defaultBudgetBytes(): Long = 512L shl 20
+        private fun defaultBudgetBytes(): Long = 1024L shl 20
     }
 }

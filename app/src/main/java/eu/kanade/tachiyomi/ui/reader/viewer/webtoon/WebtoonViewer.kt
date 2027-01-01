@@ -1694,6 +1694,16 @@ class WebtoonViewer(
         val currentIndex = panelPages.indexOf(page)
         if (result.chunks != null) {
             // Komiho (2027-01-02): 超长页分镜补算产出的是块列表（走分块槽，无整页拼合）。
+            // Komiho (2027-01-02): P4 —— 分镜补算的分块结果同样写 ebc（此前只进 panelChunkCache/
+            // handoff，退出分镜后滚出再滚回必然重跑 NPU；日志 223011 实证 ebc 缺 panel 解码页）。
+            val (bucketW, bucketH) = panelCacheBucket()
+            enhancedBitmapCache.putChunks(
+                page,
+                bucketW,
+                bucketH,
+                readerPreferences.enhancementCacheKey(),
+                result.chunks,
+            )
             val stillNeeded = currentIndex >= 0 && synchronized(panelBitmapLock) {
                 panelBitmapCacheOpen && currentIndex in panelWantedPages
             }
@@ -2162,13 +2172,11 @@ class WebtoonViewer(
             }
         }
         val beforeViewCache = viewCacheSize
-        // 5) 离线 holder（view cache）：逐级收缩直到预算内或离线 holder 清空
-        while (
-            total > PANEL_RESULT_BUDGET_BYTES &&
-            viewCacheSize > 0 &&
-            countDetachedResultHolders() > 0
-        ) {
-            applyViewCacheSize(viewCacheSize - 1)
+        // 5) 离线 holder（view cache）：超预算且存在离线 holder 时一次性清空缓存
+        //    （RecyclerView 只有 setItemViewCacheSize 一个旋钮；只有把上限设到低于实际缓存数才会
+        //    真正回收，逐个递减会出现 8→7→…→0 却直到 0 才释放的无效循环，详见日志 223011）。
+        if (total > PANEL_RESULT_BUDGET_BYTES && viewCacheSize > 0 && countDetachedResultHolders() > 0) {
+            applyViewCacheSize(0)
             total = estimateRetainedResultBytes()
         }
         // 6) ebc 兜底裁剪
