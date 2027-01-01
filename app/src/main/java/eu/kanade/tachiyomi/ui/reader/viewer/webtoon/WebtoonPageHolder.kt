@@ -246,7 +246,7 @@ class WebtoonPageHolder(
         this.page = page
         // Komiho (2027-01-02): P1#5-P2 分块显示的稳定页键（chapterId:index）——
         // 解码器产出与显示层消费共用；跨章预热不会与当前章同号页互撞。
-        frame.chunkPageKey = "${page.chapter.id}:${page.index}"
+        frame.chunkPageKey = "${page.chapter.chapter.id}:${page.index}"
         displayedEnhancedOverride = null
         loadJob?.cancel()
         loadJob = scope.launch { loadPageAndProcessStatus() }
