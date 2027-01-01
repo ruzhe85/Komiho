@@ -137,6 +137,12 @@ object PdfRenderPostProcess {
             }
         }
 
+        // Komiho (2027-01-01): 基线测量 —— PDF 页处理产物一行快照（全部走 DiagLog）。
+        eu.kanade.tachiyomi.diagnostic.MemoryDiag.snapshot(
+            "pdf",
+            "page=$pageIndex ${bmp.width}x${bmp.height} bytes=${bmp.byteCount} enhancedMs=$enhanceMillis",
+        )
+
         return Result(bmp, enhanceMillis)
     }
 }

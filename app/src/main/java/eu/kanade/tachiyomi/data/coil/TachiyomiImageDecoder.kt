@@ -439,6 +439,14 @@ class TachiyomiImageDecoder(private val resources: ImageSource, private val opti
             }
         }
 
+        // Komiho (2027-01-01): 基线测量 —— 每页解码产物一行快照（尺寸/字节/配置 + 进程内存），
+        // 全部走 DiagLog（导出诊断日志可见）。
+        eu.kanade.tachiyomi.diagnostic.MemoryDiag.snapshot(
+            "decode",
+            "page=${options.pageIndex} ${bitmap.width}x${bitmap.height} " +
+                "bytes=${bitmap.byteCount} cfg=${bitmap.config}",
+        )
+
         return DecodeResult(
             image = bitmap.asImage(),
             isSampled = sampleSize > 1,

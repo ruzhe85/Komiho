@@ -61,6 +61,21 @@ class WebtoonPageHolder(
     /** 当前 holder 已超分/已显示的最终位图；未就绪时返回 null。 */
     fun displayedBitmap(): android.graphics.Bitmap? = frame.displayedBitmap()
 
+    /**
+     * Komiho (2027-01-01): 当前显示位图是否「终态图」的真值（P0#2）—— 即无需再跑增强：
+     * 真增强成功（EnhanceTimings 有耗时）或永久跳过（尺寸门 / HARDWARE 输入，重算也只会被
+     * 同一道门挡回来）。注意 [ReaderPageImageView.currentImageEnhanced] 对 skipped 也为 true，
+     * 所以命名为 Final 而非 Enhanced，避免把「跳过但已是终态」误读成「被增强过」。
+     *
+     * [displayedEnhancedOverride] 覆写不经过 Coil 的两条路径（分镜交接 / PDF 增强）；
+     * 其余回退 frame.currentImageEnhanced（Coil 成功/失败回调维护）。
+     * 分镜收编位图（pauseHolders / collectVisible / open 复用）据此归槽，替代按偏好猜。
+     */
+    private var displayedEnhancedOverride: Boolean? = null
+
+    fun isDisplayingFinalBitmap(): Boolean =
+        displayedBitmap() != null && (displayedEnhancedOverride ?: frame.currentImageEnhanced)
+
     private var panelNeedsRefresh = false
 
     /** 进入分镜模式：取消 holder 正在进行的解码/增强请求，避免和分镜抢占 NPU。 */
@@ -82,6 +97,8 @@ class WebtoonPageHolder(
         renderedPage = null
         renderedEnhancementMode = -1
         renderedEnhancementKey = ""
+        // Komiho (2027-01-01): 重新渲染前清掉来源真值覆写，避免沿用上一张位图的来源（P0#2）。
+        displayedEnhancedOverride = null
         frame.cancelPendingCoilRequest()
         loadJob = scope.launch { loadPageAndProcessStatus() }
     }
@@ -190,6 +207,7 @@ class WebtoonPageHolder(
             "bind page=${page.index} id=${System.identityHashCode(this)}",
         )
         this.page = page
+        displayedEnhancedOverride = null
         loadJob?.cancel()
         loadJob = scope.launch { loadPageAndProcessStatus() }
         refreshLayoutParams()
@@ -253,6 +271,8 @@ class WebtoonPageHolder(
         renderedEnhancementMode = -1
         renderedEnhancementKey = ""
         panelNeedsRefresh = false
+        // Komiho (2027-01-01): 回收后位图来源未知，清掉来源真值覆写（P0#2）。
+        displayedEnhancedOverride = null
     }
 
     /**
@@ -343,7 +363,10 @@ class WebtoonPageHolder(
         progressIndicator.setProgress(0)
 
         // 分镜退出时交接的整页增强位图：直接显示，不再重复解码/增强。
-        viewer.takePanelEnhancedBitmap(currentPage)?.takeIf { !it.isRecycled }?.let { bitmap ->
+        viewer.takePanelHandoffBitmap(currentPage)?.takeIf { !it.bitmap.isRecycled }?.let { handoff ->
+            val bitmap = handoff.bitmap
+            // Komiho (2027-01-01): 来源真值随交接而来（P0#2）。
+            displayedEnhancedOverride = handoff.enhanced
             withUIContext {
                 frame.pageIndex = currentPage.index
                 frame.pageBackground = null
@@ -382,7 +405,7 @@ class WebtoonPageHolder(
             if (raw != null && !raw.isRecycled) {
                 // 增强 / E-Ink 直接对渲染位图做，省掉「编码成字节 → 再解码」的往返。
                 val metrics = viewer.activity.resources.displayMetrics
-                val bitmap = runCatching {
+                val processed = runCatching {
                     withIOContext {
                         eu.kanade.tachiyomi.util.PdfRenderPostProcess.process(
                             raw,
@@ -391,7 +414,10 @@ class WebtoonPageHolder(
                             pageIndex = currentPage.index,
                         )
                     }
-                }.getOrNull()?.bitmap ?: raw
+                }.getOrNull()
+                val bitmap = processed?.bitmap ?: raw
+                // Komiho (2027-01-01): PDF 路径不经过 Coil，真值来自 process 的 enhanceMillis（P0#2）。
+                displayedEnhancedOverride = processed != null && processed.enhanceMillis >= 0
                 if (viewer.isPanelModeActive) {
                     panelNeedsRefresh = true
                     return
@@ -441,6 +467,8 @@ class WebtoonPageHolder(
             renderedPage = currentPage
             renderedEnhancementMode = enhancementMode
             renderedEnhancementKey = enhancementKey
+            // Komiho (2027-01-01): Coil 路径的真值由 frame.currentImageEnhanced 维护，清掉覆写（P0#2）。
+            displayedEnhancedOverride = null
             eu.kanade.tachiyomi.diagnostic.DiagLog.d(
                 KOMIHA_WEBTOON_TAG,
                 "render page=${currentPage.index} mode=$enhancementMode " +
