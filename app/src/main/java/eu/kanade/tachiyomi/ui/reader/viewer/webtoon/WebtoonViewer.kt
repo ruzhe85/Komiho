@@ -618,6 +618,58 @@ class WebtoonViewer(
         stopPanelMode()
         super.destroy()
         scope.cancel()
+        releaseAllBitmapsOnDestroy()
+    }
+
+    /**
+     * Komiho (2027-01-02): P4 —— 退出阅读器时显式回收本会话全部增强/分块位图。
+     * 此前依赖 GC 释放 HARDWARE 位图（ebc 1GB + cachedBitmap 不再由 SSIV recycle），多次开关阅读器
+     * 后图形内存滞留（日志 225219 实证 pss 从 1GB 逐会话爬到 3.23GB，而当前账本仅 1.16GB）。
+     */
+    private fun releaseAllBitmapsOnDestroy() {
+        val bitmaps = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<Bitmap, Boolean>())
+        fun add(b: Bitmap?) {
+            if (b != null && !b.isRecycled) bitmaps.add(b)
+        }
+        fun addStrip(s: MihonSyEnhancer.StripChunks?) {
+            s?.chunks?.forEach { add(it) }
+        }
+        val holders = adapter.pageHoldersSnapshot()
+        for (holder in holders) {
+            add(holder.displayedBitmap())
+            addStrip(holder.panelStrip())
+        }
+        for (b in enhancedBitmapCache.drainAllBitmaps()) add(b)
+        synchronized(panelBitmapLock) {
+            panelRawCache.values.forEach { add(it) }
+            panelEnhancedCache.values.forEach { add(it) }
+            panelChunkCache.values.forEach { addStrip(it) }
+            panelHandoffBitmaps.values.forEach { add(it) }
+            panelHandoffStrips.values.forEach { addStrip(it) }
+            holderSharedBitmaps.forEach { add(it) }
+            panelDeferredRecycles.forEach { add(it) }
+            panelRawCache.clear()
+            panelEnhancedCache.clear()
+            panelChunkCache.clear()
+            panelHandoffBitmaps.clear()
+            panelHandoffStrips.clear()
+            panelHandoffEnhancedPages.clear()
+            holderSharedBitmaps.clear()
+            panelDeferredRecycles.clear()
+        }
+        // 先清 holder/view 引用（SSIV 为 cached 源，不会回收位图），再统一 recycle。
+        holders.forEach { it.recycle() }
+        var bytes = 0L
+        var count = 0
+        for (b in bitmaps) {
+            if (b.isRecycled) continue
+            bytes += b.byteCount.toLong()
+            if (runCatching { b.recycle() }.isSuccess) count++
+        }
+        eu.kanade.tachiyomi.diagnostic.DiagLog.d(
+            "WebtoonRelease",
+            "destroy recycled bitmaps=$count bytes=${bytes}B",
+        )
     }
 
     // region Komiho: 条漫分镜模式
@@ -968,7 +1020,13 @@ class WebtoonViewer(
         val startPageIndex = panel.startPageIndex
         panelPages.getOrNull(startPageIndex)?.let { startPage ->
             currentPage = startPage
-            activity.onPageSelected(startPage)
+            // Komiho (2027-01-02): 跨页分镜的进度应推进到该分镜覆盖的最后一页。此前只报
+            // startPageIndex：跨页分镜（末格跨页）会少 1-2 页，18 页读到尾仍记 16/18、永远
+            // 到不了 100%。仅当尾页与起始页同章节时推进（跨章节分镜沿章节断点拆分）。
+            val progressPage = panelPages.getOrNull(panel.endPageIndex)
+                ?.takeIf { it.chapter === startPage.chapter }
+                ?: startPage
+            activity.onPageSelected(progressPage)
         }
         panelLoadJob?.cancel()
         // 缓存命中时同步显示，避免每次切格都闪「检测分镜…」或黑屏。

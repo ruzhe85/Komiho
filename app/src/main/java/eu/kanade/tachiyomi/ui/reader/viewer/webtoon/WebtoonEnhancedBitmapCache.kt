@@ -231,6 +231,15 @@ class WebtoonEnhancedBitmapCache(
         bitmaps.forEach(action)
     }
 
+    /** 清空全部条目并返回其中的位图（供 viewer.destroy 显式回收，避免 HARDWARE 位图滞留到 GC）。 */
+    fun drainAllBitmaps(): List<Bitmap> = synchronized(lock) {
+        val out = ArrayList<Bitmap>()
+        for (entry in map.values) entry.forEachBitmap { out += it }
+        map.clear()
+        bytes = 0L
+        out
+    }
+
     /**
      * Komiho (2027-01-01): P1#7 —— 系统内存压力响应（ComponentCallbacks2.onTrimMemory 转入）。
      * RUNNING_LOW(10) 及以上直接清空；RUNNING_MODERATE(5) 砍到一半预算。
