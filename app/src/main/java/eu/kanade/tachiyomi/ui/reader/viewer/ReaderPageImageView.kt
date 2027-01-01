@@ -44,15 +44,14 @@ import com.github.chrisbanes.photoview.PhotoView
 import eu.kanade.tachiyomi.data.coil.cropBorders
 import eu.kanade.tachiyomi.data.coil.cropBordersAggressive
 import eu.kanade.tachiyomi.data.coil.customDecoder
-import eu.kanade.tachiyomi.data.coil.chunkPageKey
-import eu.kanade.tachiyomi.data.coil.chunkStrip
+import eu.kanade.tachiyomi.data.coil.chunkStripSlot
+import eu.kanade.tachiyomi.data.coil.ChunkStripSlot
 import eu.kanade.tachiyomi.data.coil.enhanced
 import eu.kanade.tachiyomi.data.coil.originalSizeDisplay
 import eu.kanade.tachiyomi.data.coil.pageIndex
 import eu.kanade.domain.ui.UiPreferences
 import eu.kanade.tachiyomi.ui.reader.panel.Panel
 import eu.kanade.tachiyomi.ui.reader.viewer.webtoon.ChunkedPageView
-import eu.kanade.tachiyomi.ui.reader.viewer.webtoon.StripChunkStore
 import eu.kanade.tachiyomi.ui.reader.viewer.webtoon.WebtoonSubsamplingImageView
 import eu.kanade.tachiyomi.ui.reader.setting.ReaderPreferences
 import eu.kanade.tachiyomi.util.EnhanceTimings
@@ -101,9 +100,6 @@ open class ReaderPageImageView @JvmOverloads constructor(
     // 137MB 整图，改为分镜对 chunk 页走自己的解码/增强路径（见 WebtoonViewer 收编跳过）。
     private var chunkedStrip: StripChunks? = null
     private var chunkedView: ChunkedPageView? = null
-
-    /** 稳定页键（chapterId:index），由 holder 在 bind 时设置；解码器/存储共用。 */
-    var chunkPageKey: String? = null
 
     /** 当前是否处于分块显示模式。 */
     val isChunkDisplay: Boolean
@@ -571,7 +567,7 @@ open class ReaderPageImageView @JvmOverloads constructor(
         this.config = config
         this.skipEnhance = skipEnhance
         currentDisplayedBitmap = null
-        // Komiho (2027-01-02): 新解码开始 —— 退出 chunk 模式（成功后按 store 重新进入）。
+        // Komiho (2027-01-02): 新解码开始 —— 退出 chunk 模式（成功后按请求槽重新进入）。
         clearChunks()
         // Komiho 诊断：记下「发起显示」的时刻，首帧回调时打一行耗时 —— 「某页特别卡」时用来
         // 分清是解码慢（耗时在大头）还是绘制卡（耗时很小但掉帧），也能看出同一页被重复 setImage。
@@ -598,7 +594,6 @@ open class ReaderPageImageView @JvmOverloads constructor(
     fun recycle() {
         cancelPendingCoilRequest()
         clearChunks()
-        chunkPageKey = null
         currentDisplayedBitmap = null
         pageView?.let {
             when (it) {
@@ -912,6 +907,9 @@ open class ReaderPageImageView @JvmOverloads constructor(
                     "KomihoPageShow",
                     "page=$pageIndex engine=coil type=$detectedType enhanced=${preferences.enhancementMode.get() != 0 && !this@ReaderPageImageView.skipEnhance}",
                 )
+                // Komiho (2027-01-02): P1#5-P2 —— 每个请求独立的块槽（onSuccess 闭包捕获），
+                // 旧请求被取消后迟到写槽也不会串到新请求。
+                val chunkReqSlot = ChunkStripSlot()
                 val request = ImageRequest.Builder(context)
                     .data(data)
                     .memoryCachePolicy(CachePolicy.DISABLED)
@@ -926,24 +924,28 @@ open class ReaderPageImageView @JvmOverloads constructor(
                     // Komiho 诊断：带上页号（prewarm 保持默认 false → 日志里显示 holder#N）。
                     .pageIndex(this@ReaderPageImageView.pageIndex)
                     // Komiho (2027-01-02): P1#5-P2 分块显示 —— webtoon 非原始尺寸模式下，
-                    // 满足门控的超长页由解码器产出块列表（enhanceStripChunks 内部判门控）。
-                    .chunkStrip(
-                        isWebtoon &&
-                            chunkPageKey != null &&
-                            config.minimumScaleType != SubsamplingScaleImageView.SCALE_TYPE_ORIGINAL_SIZE,
+                    // 满足门控的超长页由解码器产出块列表写进**本请求独有**的 chunkSlot
+                    // （局部 val 被 onSuccess 闭包捕获；每次请求新建，迟到的旧解码写进它
+                    // 自己的孤儿槽，不会串到新请求。enhanceStripChunks 内部判门控）。
+                    .chunkStripSlot(
+                        if (
+                            isWebtoon &&
+                            config.minimumScaleType != SubsamplingScaleImageView.SCALE_TYPE_ORIGINAL_SIZE
+                        ) {
+                            chunkReqSlot
+                        } else {
+                            null
+                        },
                     )
-                    .chunkPageKey(chunkPageKey.orEmpty())
                     .target(
                         onSuccess = { result ->
                             coilRequestDisposable = null
                             val image = result as BitmapImage
                             currentDisplayedBitmap = image.bitmap
-                            // Komiho (2027-01-02): P1#5-P2 分块显示 —— 解码器已把块列表存入
-                            // store（Coil 结果只是首块占位）；命中则切 ChunkedPageView，
-                            // 首块占位图不进 SSIV。
-                            val chunks = chunkPageKey?.let { key ->
-                                StripChunkStore.get(key, preferences.enhancementCacheKey())
-                            }
+                            // Komiho (2027-01-02): P1#5-P2 分块显示 —— 取走本请求解码器写入的
+                            // 块列表；命中则切 ChunkedPageView，首块占位图不进 SSIV。
+                            val chunks = chunkReqSlot?.chunks
+                            if (chunkReqSlot != null) chunkReqSlot.chunks = null
                             if (chunks != null) {
                                 setChunks(chunks)
                                 isVisible = true

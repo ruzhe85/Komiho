@@ -44,7 +44,7 @@ class ChunkedPageView @JvmOverloads constructor(
     fun hasChunks(): Boolean = chunks.isNotEmpty()
 
     /**
-     * 设置块列表。块位图的所有权仍归 [StripChunkStore]/调用方，本视图不回收，
+     * 设置块列表。块位图的所有权归调用方（解码器产出、ChunkStripSlot 交接），本视图不回收，
      * 只在 [clear] 时解除引用。
      */
     fun setChunks(strip: StripChunks) {

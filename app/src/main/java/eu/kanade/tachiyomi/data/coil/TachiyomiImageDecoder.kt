@@ -15,7 +15,6 @@ import coil3.request.bitmapConfig
 import com.hippo.unifile.UniFile
 import eu.kanade.domain.ui.UiPreferences
 import eu.kanade.tachiyomi.ui.reader.setting.ReaderPreferences
-import eu.kanade.tachiyomi.ui.reader.viewer.webtoon.StripChunkStore
 import eu.kanade.tachiyomi.util.EnhanceTimings
 import eu.kanade.tachiyomi.util.MihonSyEnhancer
 import eu.kanade.tachiyomi.util.eink.EinkGray
@@ -273,6 +272,9 @@ class TachiyomiImageDecoder(private val resources: ImageSource, private val opti
         // decoder is called on Coil's background thread, so this never blocks the UI.
         // Any failure leaves the original bitmap — a black frame can never appear.
         // Applies to every image size (strips included, sampled by width only).
+        // Komiho (2027-01-02): P1#5-P2 分块显示标记 —— 跨出增强块给尾部 hardware 转换用
+        // （chunk 页的结果位图是 store 槽里的 chunks[0]，不可被 copy/recycle）。
+        var chunked = false
         if (options.enhanced) {
             try {
                 // Komiho: 降噪已独立于增强档位——mode 0 + 降噪开启也要进链路（只降噪不增强）。
@@ -297,12 +299,12 @@ class TachiyomiImageDecoder(private val resources: ImageSource, private val opti
                         var enhanceOk = false
                         var gpuWaitMs = 0L
                         // Komiho (2027-01-02): P1#5-P2 分块显示 —— 满足门控的超长页产出块列表
-                        // （不拼合、不做 36MP 收口，保留 2x 分辨率），存入 StripChunkStore；
-                        // Coil 结果只回传首块作占位，显示层从 store 取块列表（ChunkedPageView）。
+                        // （不拼合、不做 36MP 收口，保留 2x 分辨率），直接写进 per-request 的
+                        // ChunkStripSlot（RPIV 在 onSuccess 取走）；Coil 结果回传首块作占位。
                         // 产出失败/不满足门控 → 原样回退普通 enhance 路径（行为不变）。
-                        var chunked = false
                         var enhanced: Bitmap? = null
-                        if (options.chunkStrip && options.chunkPageKey.isNotEmpty()) {
+                        val chunkSlot = options.chunkStripSlot
+                        if (chunkSlot != null) {
                             val chunks = MihonSyEnhancer.enhanceStripChunks(
                                 bitmap,
                                 preferences,
@@ -310,11 +312,7 @@ class TachiyomiImageDecoder(private val resources: ImageSource, private val opti
                                 pageIndex = options.pageIndex,
                             )
                             if (chunks != null && chunks.chunks.isNotEmpty()) {
-                                StripChunkStore.put(
-                                    options.chunkPageKey,
-                                    chunks,
-                                    preferences.enhancementCacheKey(),
-                                )
+                                chunkSlot.chunks = chunks
                                 enhanced = chunks.chunks.first()
                                 chunked = true
                                 enhanceOk = true
@@ -457,6 +455,7 @@ class TachiyomiImageDecoder(private val resources: ImageSource, private val opti
         // SY <--
 
         if (
+            !chunked &&
             !einkGrayscaleApplied &&
             Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
             options.bitmapConfig == Bitmap.Config.HARDWARE &&

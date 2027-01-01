@@ -109,23 +109,20 @@ val Options.originalSizeDisplay: Boolean
 
 private val originalSizeDisplayKey = Extras.Key(default = false)
 
-// Komiho (2027-01-02): P1#5-P2 分块显示 —— 解码器对满足门控的超长页产出块列表存入
-// StripChunkStore，Coil 结果只回传首块作占位；显示层（ChunkedPageView）从 store 取块列表。
-// chunkPageKey = 稳定页键（chapterId:index），跨章预热不会与当前章同号页互撞。
-fun ImageRequest.Builder.chunkStrip(enable: Boolean) = apply {
-    extras[chunkStripKey] = enable
+// Komiho (2027-01-02): P1#5-P2 分块显示 —— 解码器对满足门控的超长页产出块列表，直接写进
+// per-request 的 [ChunkStripSlot]（RPIV 在 onSuccess 取走）。随请求携带、与 holder 一一
+// 对应：不需要全局键/指纹/LRU，并发多页解码也不会互相顶掉；槽里为空 = 未命中门控或失败，
+// 此时 Coil 结果走普通整图路径，显示层照常处理。
+class ChunkStripSlot {
+    @Volatile
+    var chunks: eu.kanade.tachiyomi.util.MihonSyEnhancer.StripChunks? = null
 }
 
-val Options.chunkStrip: Boolean
-    get() = getExtra(chunkStripKey)
-
-private val chunkStripKey = Extras.Key(default = false)
-
-fun ImageRequest.Builder.chunkPageKey(key: String) = apply {
-    extras[chunkPageKeyKey] = key
+fun ImageRequest.Builder.chunkStripSlot(slot: ChunkStripSlot?) = apply {
+    if (slot != null) extras[chunkStripSlotKey] = slot
 }
 
-val Options.chunkPageKey: String
-    get() = getExtra(chunkPageKeyKey)
+val Options.chunkStripSlot: ChunkStripSlot?
+    get() = getExtra(chunkStripSlotKey)
 
-private val chunkPageKeyKey = Extras.Key(default = "")
+private val chunkStripSlotKey = Extras.Key<ChunkStripSlot?>(default = null)
