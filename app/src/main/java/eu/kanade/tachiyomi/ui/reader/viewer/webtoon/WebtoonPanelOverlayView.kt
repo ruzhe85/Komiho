@@ -161,6 +161,22 @@ internal class WebtoonPanelOverlayView(context: Context) : View(context) {
     val panelScrollY: Float
         get() = scrollY
 
+    /** 分镜内容的总显示高度（与 onDraw 的 drawPanelSlices 同口径）。 */
+    val panelContentHeight: Float
+        get() = contentHeightValue
+
+    /**
+     * 分镜内容顶端在 overlay 坐标系里的显示 y：
+     * 高于屏幕时从 0 起随 scrollY 上移；矮于屏幕时垂直居中（同 drawPanelSlices 的 panelBaseStart）。
+     * 退出分镜时用它把长图滚到「当前画面完全不动」的对应位置。
+     */
+    val panelContentTop: Float
+        get() {
+            val total = contentHeightValue
+            if (total <= 0f) return 0f
+            return if (total < height) (height - total) / 2f else -scrollY
+        }
+
     fun restoreScrollY(px: Float) {
         scrollY = px.coerceIn(0f, maxScroll())
         invalidate()

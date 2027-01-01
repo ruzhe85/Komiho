@@ -21,7 +21,21 @@ import androidx.core.view.isVisible
 import androidx.recyclerview.widget.RecyclerView
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.WebtoonLayoutManager
+import coil3.BitmapImage
+import coil3.imageLoader
+import coil3.request.CachePolicy
+import coil3.request.ImageRequest
+import coil3.request.SuccessResult
+import coil3.request.crossfade
+import coil3.size.Precision
 import eu.kanade.domain.ui.UiPreferences
+import eu.kanade.tachiyomi.data.coil.cropBorders
+import eu.kanade.tachiyomi.data.coil.cropBordersAggressive
+import eu.kanade.tachiyomi.data.coil.customDecoder
+import eu.kanade.tachiyomi.data.coil.enhanced
+import eu.kanade.tachiyomi.data.coil.originalSizeDisplay
+import eu.kanade.tachiyomi.data.coil.pageIndex
+import eu.kanade.tachiyomi.data.coil.panelDecode
 import eu.kanade.tachiyomi.data.download.DownloadManager
 import eu.kanade.tachiyomi.source.model.Page
 import eu.kanade.tachiyomi.ui.reader.ReaderActivity
@@ -37,9 +51,11 @@ import eu.kanade.tachiyomi.ui.reader.setting.ReaderPreferences
 import eu.kanade.tachiyomi.ui.reader.viewer.Viewer
 import eu.kanade.tachiyomi.ui.reader.viewer.ViewerNavigation.NavigationRegion
 import eu.kanade.tachiyomi.ui.reader.viewer.calculateChapterGap
+import eu.kanade.tachiyomi.ui.reader.viewer.isStandardImageStream
 import eu.kanade.tachiyomi.util.EnhanceBurst
 import eu.kanade.tachiyomi.util.EnhanceTimings
 import eu.kanade.tachiyomi.util.system.EinkMotion
+import eu.kanade.tachiyomi.util.waifu2x.Waifu2x
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -55,6 +71,7 @@ import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
+import okio.Buffer
 import tachiyomi.core.common.i18n.stringResource
 import tachiyomi.core.common.util.lang.withIOContext
 import tachiyomi.core.common.util.lang.withUIContext
@@ -690,9 +707,16 @@ class WebtoonViewer(
         startPanelMode(pages, currentIndex, startFraction, restoreAnchor)
     }
 
-    /** 进入分镜前的就绪判定：布局完成且视口能定位到真实页。 */
-    private fun isPanelEnterLayoutReady(): Boolean =
-        !recycler.isLayoutRequested && recycler.childCount > 0 && currentViewportAnchor() != null
+    /**
+     * 进入分镜前的就绪判定：布局完成、视口能定位到真实页，且该页的 holder 已有可见内容
+     * （imgSet 已落地）。只看布局不看图片的话，开机时页高还是占位高度、位置也会偏。
+     */
+    private fun isPanelEnterLayoutReady(): Boolean {
+        if (recycler.isLayoutRequested || recycler.childCount == 0) return false
+        val anchor = currentViewportAnchor() ?: return false
+        val holder = holderForPage(anchor.page) ?: return false
+        return holder.isChunkDisplay() || holder.displayedBitmap() != null
+    }
 
     private fun scheduleDeferredPanelEnter() {
         if (panelEnterJob?.isActive == true || panelModeActive) return
@@ -1373,8 +1397,65 @@ class WebtoonViewer(
         return enhanced || einkGrayOn || cropAggressive || gammaNeedsDecode
     }
 
+    /**
+     * 分镜专用整页增强解码：与 holder 走同一条 Coil 增强链，
+     * 但不依赖 RecyclerView 的 holder 生命周期，也不会因切格被取消。
+     */
+    private data class PanelEnhancedDecode(
+        val bitmap: Bitmap,
+        val enhanced: Boolean,
+        val skipped: Boolean,
+        val aborted: Boolean,
+    )
+
+    private suspend fun decodePanelEnhancedPage(
+        page: ReaderPage,
+        pageIndex: Int,
+        cropBorders: Boolean,
+        cropAggressive: Boolean,
+        profiles: Map<Int, WebtoonPanelDetector.PageProfile>,
+        pageWidth: Int,
+    ): PanelEnhancedDecode? {
+        val enhanced = readerPreferences.enhancementMode.get() != 0 && !page.skipEnhance
+        val source = runCatching {
+            val streamFn = page.stream ?: return@runCatching null
+            streamFn().use { Buffer().readFrom(it) }
+        }.getOrNull() ?: return null
+        if (!isStandardImageStream(source)) return null
+        val height = panelPageDisplayHeightPx(pageIndex, pageWidth, profiles)
+        val request = ImageRequest.Builder(activity)
+            .data(source)
+            .memoryCachePolicy(CachePolicy.DISABLED)
+            .diskCachePolicy(CachePolicy.DISABLED)
+            .enhanced(enhanced)
+            .customDecoder(true)
+            .originalSizeDisplay(config.originalSize)
+            .pageIndex(pageIndex)
+            // Komiho (2027-01-01): 诊断标记 —— 日志 from=panel#N，与 holder 来源区分开。
+            .panelDecode(true)
+            .size(pageWidth, height)
+            .precision(Precision.INEXACT)
+            .cropBorders(cropBorders)
+            .cropBordersAggressive(cropAggressive)
+            .crossfade(false)
+            .build()
+        val result = runCatching { activity.imageLoader.execute(request) }.getOrNull()
+        val bitmap = ((result as? SuccessResult)?.image as? BitmapImage)?.bitmap
+            ?.takeIf { !it.isRecycled } ?: return null
+        val skipped = EnhanceTimings.takeSkipped(pageIndex)
+        val timing = EnhanceTimings.take(pageIndex)
+        val aborted = !skipped && timing == null &&
+            (EnhanceTimings.hasInterrupted(pageIndex) || Waifu2x.wasAborted(pageIndex))
+        return PanelEnhancedDecode(bitmap, enhanced, skipped, aborted)
+    }
+
     private fun panelEnhanceStatusEnabled(): Boolean =
         readerPreferences.enhancementMode.get() != 0
+
+    private fun panelEnhanceStatusText(decoded: PanelEnhancedDecode): String {
+        val success = decoded.enhanced && !decoded.skipped && !decoded.aborted
+        return if (success) "OK" else "SKIP"
+    }
 
     internal fun panelEnhanceStatusForPage(pageIndex: Int): String =
         panelEnhanceStatusByPage[pageIndex] ?: "OK"
@@ -1408,6 +1489,20 @@ class WebtoonViewer(
             activity.resources.displayMetrics.widthPixels
         }
         return (recyclerWidth - 2f * margin).toInt().coerceAtLeast(1)
+    }
+
+    private fun panelPageDisplayHeightPx(
+        pageIndex: Int,
+        width: Int,
+        profiles: Map<Int, WebtoonPanelDetector.PageProfile>,
+    ): Int {
+        val profile = profiles[pageIndex]
+        if (profile != null && profile.height > 0) {
+            return (width.toLong() * profile.height / WebtoonPanelDetector.PREVIEW_WIDTH)
+                .toInt()
+                .coerceAtLeast(1)
+        }
+        return activity.resources.displayMetrics.heightPixels.coerceAtLeast(1)
     }
 
     private fun schedulePanelEnhancements(panelIndex: Int) {
@@ -1497,24 +1592,109 @@ class WebtoonViewer(
     }
 
     /**
-     * Komiho (2027-01-02): 分镜模式**永不触发 NPU**（用户硬性规则 / P3 验收）。
-     * 这里只收编 holder 已经 NPU 完成的终态（块列表或整页增强位图）；holder 仍在解码的页等其
-     * 完成回调 [onHolderDecodeCompletedDuringPanel] 收编；无 holder 的页保持原图占位。
+     * Komiho (2027-01-02): 分镜按需补算 —— 优先复用已有增强结果（块缓存 / holder 终态 / ebc），
+     * holder 正在解码的页等其完成回调收编；确实没有增强结果且无在途 holder 的页，
+     * 才用普通 Coil 增强链补算一次（单页单飞，不重复跑 NPU）。
      */
     private suspend fun enhancePanelPage(pageIndex: Int) {
         if (!panelModeActive) return
         if (panelChunkCache.containsKey(pageIndex)) return
-        if (synchronized(panelBitmapLock) { panelEnhancedCache.containsKey(pageIndex) }) return
+        if (synchronized(panelBitmapLock) { panelEnhancedCache[pageIndex]?.isRecycled == false }) return
         val page = panelPages.getOrNull(pageIndex) ?: return
-        val holder = holderForPage(page) ?: return
-        if (holder.isDecodePending()) return
-        if (adoptHolderResultForPanel(pageIndex, holder)) {
+        // 1) holder 已有终态就收编；在途解码等回调，不另起推理。
+        holderForPage(page)?.let { holder ->
+            if (adoptHolderResultForPanel(pageIndex, holder)) {
+                refreshCurrentPanelAfterEnhance(pageIndex)
+                return
+            }
+            if (holder.isDecodePending()) return
+        }
+        // 2) ebc 命中直接收编，避免 holder 回收后再跑一遍 NPU。
+        if (adoptEnhancedBitmapCacheForPanel(pageIndex, page)) {
             refreshCurrentPanelAfterEnhance(pageIndex)
+            return
+        }
+        val cropBorders = panelCropBorders()
+        val cropAggressive = panelCropAggressive()
+        if (!shouldUseCoilEnhance(page, cropAggressive)) return
+        val pageWidth = panelPageWidthPx()
+        val profiles = HashMap(panelProfiles)
+        if (!ensurePageReady(page)) return
+        if (!panelModeActive) return
+        // ensurePageReady 期间 holder/缓存可能已有结果（或新起在途解码），二次确认后再补算。
+        if (panelChunkCache.containsKey(pageIndex)) return
+        if (synchronized(panelBitmapLock) { panelEnhancedCache[pageIndex]?.isRecycled == false }) return
+        holderForPage(page)?.let { holder ->
+            if (adoptHolderResultForPanel(pageIndex, holder)) {
+                refreshCurrentPanelAfterEnhance(pageIndex)
+                return
+            }
+            if (holder.isDecodePending()) return
+        }
+        val decoded = withIOContext {
+            decodePanelEnhancedPage(page, pageIndex, cropBorders, cropAggressive, profiles, pageWidth)
+        } ?: return
+        val bitmap = decoded.bitmap
+        var stored: Bitmap? = null
+        try {
+            currentCoroutineContext().ensureActive()
+            val stillNeeded = synchronized(panelBitmapLock) {
+                panelBitmapCacheOpen && pageIndex in panelWantedPages
+            }
+            if (stillNeeded) {
+                stored = storePanelBitmap(panelEnhancedCache, pageIndex, bitmap)
+                if (stored != null) {
+                    if (panelEnhanceStatusEnabled()) {
+                        panelEnhanceStatusByPage[pageIndex] = panelEnhanceStatusText(decoded)
+                    }
+                    val keep = synchronized(panelBitmapLock) { panelWantedPages.toSet() }
+                    trimPanelBitmapCache(panelEnhancedCache, PANEL_ENHANCED_CACHE_LIMIT, keep)
+                    evictRawForEnhancedPages()
+                    refreshCurrentPanelAfterEnhance(pageIndex)
+                }
+            }
+        } finally {
+            if (stored == null && !bitmap.isRecycled) {
+                runCatching { bitmap.recycle() }
+            }
         }
     }
 
     private fun holderForPage(page: ReaderPage): WebtoonPageHolder? =
         adapter.pageHoldersSnapshot().firstOrNull { it.boundPage() === page }
+
+    private fun panelCacheBucket(): Pair<Int, Int> {
+        val w = recycler.width.takeIf { it > 0 }
+            ?: activity.resources.displayMetrics.widthPixels
+        val h = recycler.height.takeIf { it > 0 }
+            ?: activity.resources.displayMetrics.heightPixels
+        return w to h
+    }
+
+    private fun adoptEnhancedBitmapCacheForPanel(pageIndex: Int, page: ReaderPage): Boolean {
+        val (viewW, viewH) = panelCacheBucket()
+        val cached = enhancedBitmapCache.get(page, viewW, viewH, readerPreferences.enhancementCacheKey())
+            ?.takeIf { !it.isRecycled } ?: return false
+        adoptEnhancedBitmapForPanel(pageIndex, cached)
+        return true
+    }
+
+    private fun adoptEnhancedBitmapForPanel(pageIndex: Int, bitmap: Bitmap) {
+        synchronized(panelBitmapLock) {
+            if (!panelBitmapCacheOpen) return
+            // ebc 不回收位图（靠 GC），标记为共享避免分镜侧显式 recycle。
+            holderSharedBitmaps += bitmap
+            panelRawCache.remove(pageIndex)?.let { old ->
+                if (old !== bitmap) releasePanelBitmap(old)
+            }
+            panelEnhancedCache.put(pageIndex, bitmap)?.let { old ->
+                if (old !== bitmap) releasePanelBitmap(old)
+            }
+        }
+        if (panelEnhanceStatusEnabled()) {
+            panelEnhanceStatusByPage[pageIndex] = "OK"
+        }
+    }
 
     /**
      * 把 holder 当前持有的终态（chunk 块列表 / 整页位图）收编进分镜缓存。
@@ -2023,6 +2203,8 @@ class WebtoonViewer(
     private data class PanelExitAnchor(
         val page: ReaderPage,
         val topFraction: Float,
+        /** 分镜内容顶端（首切片顶边）退出时在屏幕上的 y：居中时为正，高格滚动时为负数。 */
+        val contentScreenTop: Float,
         val fallbackOffset: Int,
     )
 
@@ -2042,12 +2224,13 @@ class WebtoonViewer(
         return child.height.takeIf { it > 0 }
     }
 
-    /** 退出分镜时回到当前分镜所在位置，而不是所在页的页首。 */
+    /** 退出分镜时让长图落在「当前分镜画面位置不变」的对应位置（含垂直居中与格内滚动）。 */
     private fun panelExitAnchor(): PanelExitAnchor? {
         val panel = panels.getOrNull(currentPanelIndex) ?: return null
-        val pageIndex = panel.startPageIndex
+        val slice = panel.slices.firstOrNull() ?: return null
+        val pageIndex = slice.pageIndex
         val page = panelPages.getOrNull(pageIndex) ?: return null
-        val top = (panel.slices.firstOrNull()?.top ?: 0f).coerceIn(0f, 1f)
+        val top = slice.top.coerceIn(0f, 1f)
         val profile = panelProfiles[pageIndex]
         val exactHeight = exactBoundPageHeight(page)
         val pageHeight = exactHeight?.toFloat() ?: if (profile != null && profile.height > 0) {
@@ -2056,12 +2239,19 @@ class WebtoonViewer(
         } else {
             0f
         }
-        val offset = if (pageHeight > 0f) {
-            -(top * pageHeight).toInt()
+        // 分镜内容顶端实际落在屏幕的哪一行（矮格居中 → 正；高格滚动 → -scrollY）。
+        val contentTop = if (panelOverlay.panelContentHeight > 0f) {
+            panelOverlay.panelContentTop
         } else {
-            0
+            0f
         }
-        return PanelExitAnchor(page, top, offset)
+        // 长图里首切片顶边 = 该页顶边 + top * 页高；让这个内容点对齐到屏幕的 contentTop。
+        val offset = if (pageHeight > 0f) {
+            (contentTop - top * pageHeight).toInt()
+        } else {
+            contentTop.toInt()
+        }
+        return PanelExitAnchor(page, top, contentTop, offset)
     }
 
     private fun restorePanelExitAnchor(anchor: PanelExitAnchor?) {
@@ -2079,7 +2269,7 @@ class WebtoonViewer(
                     if (pos != -1 && !panelModeActive && currentPage === page) {
                         val height = exactBoundPageHeight(page)
                         val offset = if (height != null) {
-                            -(anchor.topFraction * height).toInt()
+                            (anchor.contentScreenTop - anchor.topFraction * height).toInt()
                         } else {
                             anchor.fallbackOffset
                         }
@@ -2781,8 +2971,8 @@ private const val SETTLE_REENHANCE_DELAY_MS = 150L
 /** 分镜模式向后预取超分的页数。 */
 private const val PANEL_ENHANCE_PREFETCH_PAGES = 3
 
-/** Komiho (2027-01-02): 自动进入分镜等待页面布局就绪的上限与轮询间隔。 */
-private const val PANEL_ENTER_WAIT_TIMEOUT_MS = 1_500L
+/** Komiho (2027-01-02): 自动进入分镜等待页面就绪（首张 imgSet 落地）的上限与轮询间隔。 */
+private const val PANEL_ENTER_WAIT_TIMEOUT_MS = 15_000L
 private const val PANEL_ENTER_WAIT_DELAY_MS = 32L
 /** 条漫分镜「平移 / 覆盖」切换动画时长，与页漫点击翻页一致。 */
 private const val PANEL_TURN_DURATION_MS = 400
