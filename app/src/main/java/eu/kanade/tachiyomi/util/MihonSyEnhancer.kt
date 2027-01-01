@@ -985,6 +985,34 @@ object MihonSyEnhancer {
         return composeStripChunks(strip, MAX_ENHANCE_OUTPUT_PIXELS)
     }
 
+    /**
+     * Komiho (2027-01-02): P1#5-P2 显示层入口 —— 满足分块门控的超长页直接产出块列表
+     * （不拼合、不做 36MP 收口，保留 2x 分辨率）。返回 null = 不满足门控（调用方走普通
+     * enhance 路径）或失败/被抢占（调用方 markInterrupted 并保留原图）。
+     */
+    fun enhanceStripChunks(
+        input: Bitmap,
+        preferences: ReaderPreferences = Injekt.get(),
+        sourceTag: String = "",
+        timing: Waifu2x.Timing? = null,
+        pageIndex: Int = -1,
+    ): StripChunks? {
+        val mode = effectiveMode(preferences)
+        val segmentLongStrip = mode == ENHANCE_MODE_AI_UPX2 &&
+            outputPixelsFor(input, mode, preferences) * 4.0 > CHUNK_TRIGGER_BYTES &&
+            canSegmentLongStrip(input, preferences)
+        if (!segmentLongStrip) return null
+        // 与 enhance() 同款降噪预处理（默认关），保证分块产出与整图路径的输入一致。
+        var src = input
+        val denoiseLevel = preferences.denoiseLevel.get()
+        if (denoiseLevel != 0) {
+            src = denoiseForAi(src, denoiseLevel, sourceTag)
+        }
+        val chunks = enhanceSegmentedStripToChunks(src, preferences, sourceTag, timing, pageIndex)
+        if (src !== input) src.recycle()
+        return chunks
+    }
+
     /** 旧路径（P1#5 回退开关）：逐段拷进一张 2x 整图，行为与改造前逐位一致。 */
     private fun enhanceSegmentedStripLegacy(
         input: Bitmap,

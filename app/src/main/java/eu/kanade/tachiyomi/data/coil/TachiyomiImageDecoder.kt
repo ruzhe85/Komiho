@@ -15,6 +15,7 @@ import coil3.request.bitmapConfig
 import com.hippo.unifile.UniFile
 import eu.kanade.domain.ui.UiPreferences
 import eu.kanade.tachiyomi.ui.reader.setting.ReaderPreferences
+import eu.kanade.tachiyomi.ui.reader.viewer.webtoon.StripChunkStore
 import eu.kanade.tachiyomi.util.EnhanceTimings
 import eu.kanade.tachiyomi.util.MihonSyEnhancer
 import eu.kanade.tachiyomi.util.eink.EinkGray
@@ -295,24 +296,53 @@ class TachiyomiImageDecoder(private val resources: ImageSource, private val opti
                         // 在同线程用局部变量收集回调值，避免并发页互相串号。
                         var enhanceOk = false
                         var gpuWaitMs = 0L
-                        var enhanced = MihonSyEnhancer.enhance(
-                            bitmap,
-                            preferences,
-                            onComplete = { ok, _, wait ->
-                                enhanceOk = ok
-                                gpuWaitMs = wait
-                            },
-                            sourceTag = sourceTag,
-                            // Komiho: 页号透传给增强器 —— 角标按页登记引擎，别让并发页互相覆盖。
-                            pageIndex = options.pageIndex,
-                        )
+                        // Komiho (2027-01-02): P1#5-P2 分块显示 —— 满足门控的超长页产出块列表
+                        // （不拼合、不做 36MP 收口，保留 2x 分辨率），存入 StripChunkStore；
+                        // Coil 结果只回传首块作占位，显示层从 store 取块列表（ChunkedPageView）。
+                        // 产出失败/不满足门控 → 原样回退普通 enhance 路径（行为不变）。
+                        var chunked = false
+                        var enhanced: Bitmap? = null
+                        if (options.chunkStrip && options.chunkPageKey.isNotEmpty()) {
+                            val chunks = MihonSyEnhancer.enhanceStripChunks(
+                                bitmap,
+                                preferences,
+                                sourceTag = sourceTag,
+                                pageIndex = options.pageIndex,
+                            )
+                            if (chunks != null && chunks.chunks.isNotEmpty()) {
+                                StripChunkStore.put(
+                                    options.chunkPageKey,
+                                    chunks,
+                                    preferences.enhancementCacheKey(),
+                                )
+                                enhanced = chunks.chunks.first()
+                                chunked = true
+                                enhanceOk = true
+                            }
+                        }
+                        if (!chunked) {
+                            enhanced = MihonSyEnhancer.enhance(
+                                bitmap,
+                                preferences,
+                                onComplete = { ok, _, wait ->
+                                    enhanceOk = ok
+                                    gpuWaitMs = wait
+                                },
+                                sourceTag = sourceTag,
+                                // Komiho: 页号透传给增强器 —— 角标按页登记引擎，别让并发页互相覆盖。
+                                pageIndex = options.pageIndex,
+                            )
+                        }
                         // Komiho (2026-09-30): AI 面积回缩（防摩尔纹）。SSIV 对 bitmap 源是
                         // 整图双线性缩小、无低通，AI 2x 的高频网点与屏幕像素网格拍频出摩尔纹；
                         // 相对显示区缩比 < 0.85 时用面积核压回显示带通。放在
                         // EnhanceTimings.put 之前 —— 回缩是真实计算耗时，角标要计入。
                         // 只对 mode 5 生效（含引擎失败回落 Lanczos 的页）；webtoon 原始尺寸
                         // 模式 1:1 显示无缩小、回缩只会丢细节，跳过。
+                        // Komiho (2027-01-02): 分块页跳过 —— 块列表按 2x 宽度整块显示，
+                        // 面积回缩会把分块宽度压到视图带通（与「分辨率不对」的诉求冲突）。
                         if (
+                            !chunked &&
                             enhanced != null &&
                             enhanced !== bitmap &&
                             preferences.enhancementMode.get() == 5 &&

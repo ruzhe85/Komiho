@@ -44,14 +44,19 @@ import com.github.chrisbanes.photoview.PhotoView
 import eu.kanade.tachiyomi.data.coil.cropBorders
 import eu.kanade.tachiyomi.data.coil.cropBordersAggressive
 import eu.kanade.tachiyomi.data.coil.customDecoder
+import eu.kanade.tachiyomi.data.coil.chunkPageKey
+import eu.kanade.tachiyomi.data.coil.chunkStrip
 import eu.kanade.tachiyomi.data.coil.enhanced
 import eu.kanade.tachiyomi.data.coil.originalSizeDisplay
 import eu.kanade.tachiyomi.data.coil.pageIndex
 import eu.kanade.domain.ui.UiPreferences
 import eu.kanade.tachiyomi.ui.reader.panel.Panel
+import eu.kanade.tachiyomi.ui.reader.viewer.webtoon.ChunkedPageView
+import eu.kanade.tachiyomi.ui.reader.viewer.webtoon.StripChunkStore
 import eu.kanade.tachiyomi.ui.reader.viewer.webtoon.WebtoonSubsamplingImageView
 import eu.kanade.tachiyomi.ui.reader.setting.ReaderPreferences
 import eu.kanade.tachiyomi.util.EnhanceTimings
+import eu.kanade.tachiyomi.util.MihonSyEnhancer.StripChunks
 import android.os.Build
 import eu.kanade.tachiyomi.util.system.EinkMotion
 import eu.kanade.tachiyomi.util.system.animatorDurationScale
@@ -90,6 +95,55 @@ open class ReaderPageImageView @JvmOverloads constructor(
     private var currentDisplayedBitmap: Bitmap? = null
 
     fun displayedBitmap(): Bitmap? = currentDisplayedBitmap?.takeIf { !it.isRecycled }
+
+    // Komiho (2027-01-02): P1#5-P2 分块显示状态。chunk 模式下 SSIV 隐藏、ChunkedPageView
+    // 直接绘制块列表；不提供「惰性拼回整图」—— 分镜收编/守卫等高频路径会连环拼出多张
+    // 137MB 整图，改为分镜对 chunk 页走自己的解码/增强路径（见 WebtoonViewer 收编跳过）。
+    private var chunkedStrip: StripChunks? = null
+    private var chunkedView: ChunkedPageView? = null
+
+    /** 稳定页键（chapterId:index），由 holder 在 bind 时设置；解码器/存储共用。 */
+    var chunkPageKey: String? = null
+
+    /** 当前是否处于分块显示模式。 */
+    val isChunkDisplay: Boolean
+        get() = chunkedStrip != null
+
+    /** chunk 模式的显示高度（按给定条目宽度换算整页高）。 */
+    fun chunkDisplayHeight(viewWidth: Int): Int {
+        val strip = chunkedStrip ?: return 0
+        val w = strip.chunks.firstOrNull()?.width ?: return 0
+        if (w <= 0 || viewWidth <= 0) return 0
+        return (strip.totalRows2x.toLong() * viewWidth / w).toInt()
+    }
+
+    /** 切换到分块显示：隐藏 SSIV，ChunkedPageView 按可见区绘制块列表。 */
+    fun setChunks(strip: StripChunks) {
+        chunkedStrip = strip
+        val v = ensureChunkedView()
+        v.setChunks(strip)
+        v.isVisible = true
+        pageView?.isVisible = false
+        isVisible = true
+    }
+
+    /** 退出分块显示（回到普通 SSIV 路径；换页/回收时调用）。 */
+    fun clearChunks() {
+        chunkedStrip = null
+        chunkedView?.clear()
+        chunkedView?.isVisible = false
+        pageView?.isVisible = true
+    }
+
+    private fun ensureChunkedView(): ChunkedPageView {
+        chunkedView?.let { return it }
+        val v = ChunkedPageView(context)
+        // 加在 SSIV 之上、角标之下：角标若已存在需重新置顶。
+        addView(v, LayoutParams(MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        enhanceStatusView?.bringToFront()
+        chunkedView = v
+        return v
+    }
 
     /** 正在进行的 Coil 增强/解码请求，可在进入分镜等场景取消，避免与分镜抢占 NPU。 */
     private var coilRequestDisposable: Disposable? = null
@@ -496,6 +550,9 @@ open class ReaderPageImageView @JvmOverloads constructor(
     fun setImage(drawable: Drawable, config: Config) {
         this.config = config
         currentDisplayedBitmap = (drawable as? BitmapDrawable)?.bitmap
+        // Komiho (2027-01-02): 单图 drawable 路径一律退出 chunk 模式（chunk 页不进分镜收编/
+        // ebc，正常不会走到这里；走到说明换页或设置变更，按普通单图显示即可）。
+        clearChunks()
         // MihonSY: hide any leftover enhancement status from the previous image.
         enhanceStatusView?.visibility = View.GONE
         enhanceStatusValue = null
@@ -514,6 +571,8 @@ open class ReaderPageImageView @JvmOverloads constructor(
         this.config = config
         this.skipEnhance = skipEnhance
         currentDisplayedBitmap = null
+        // Komiho (2027-01-02): 新解码开始 —— 退出 chunk 模式（成功后按 store 重新进入）。
+        clearChunks()
         // Komiho 诊断：记下「发起显示」的时刻，首帧回调时打一行耗时 —— 「某页特别卡」时用来
         // 分清是解码慢（耗时在大头）还是绘制卡（耗时很小但掉帧），也能看出同一页被重复 setImage。
         showStartedAt = android.os.SystemClock.uptimeMillis()
@@ -538,6 +597,8 @@ open class ReaderPageImageView @JvmOverloads constructor(
 
     fun recycle() {
         cancelPendingCoilRequest()
+        clearChunks()
+        chunkPageKey = null
         currentDisplayedBitmap = null
         pageView?.let {
             when (it) {
@@ -864,13 +925,35 @@ open class ReaderPageImageView @JvmOverloads constructor(
                     .originalSizeDisplay(config.minimumScaleType == SubsamplingScaleImageView.SCALE_TYPE_ORIGINAL_SIZE)
                     // Komiho 诊断：带上页号（prewarm 保持默认 false → 日志里显示 holder#N）。
                     .pageIndex(this@ReaderPageImageView.pageIndex)
+                    // Komiho (2027-01-02): P1#5-P2 分块显示 —— webtoon 非原始尺寸模式下，
+                    // 满足门控的超长页由解码器产出块列表（enhanceStripChunks 内部判门控）。
+                    .chunkStrip(
+                        isWebtoon &&
+                            chunkPageKey != null &&
+                            config.minimumScaleType != SubsamplingScaleImageView.SCALE_TYPE_ORIGINAL_SIZE,
+                    )
+                    .chunkPageKey(chunkPageKey.orEmpty())
                     .target(
                         onSuccess = { result ->
                             coilRequestDisposable = null
                             val image = result as BitmapImage
                             currentDisplayedBitmap = image.bitmap
-                            setImage(ImageSource.bitmap(image.bitmap))
-                            isVisible = true
+                            // Komiho (2027-01-02): P1#5-P2 分块显示 —— 解码器已把块列表存入
+                            // store（Coil 结果只是首块占位）；命中则切 ChunkedPageView，
+                            // 首块占位图不进 SSIV。
+                            val chunks = chunkPageKey?.let { key ->
+                                StripChunkStore.get(key, preferences.enhancementCacheKey())
+                            }
+                            if (chunks != null) {
+                                setChunks(chunks)
+                                isVisible = true
+                                // chunk 模式不走 SSIV（无 onReady），手动补首帧回执，
+                                // 否则 holder 的进度圈与 imageLoaded 日志不会结束。
+                                this@ReaderPageImageView.onImageLoaded()
+                            } else {
+                                setImage(ImageSource.bitmap(image.bitmap))
+                                isVisible = true
+                            }
                             // Komiho: webtoon 条目是 WRAP_CONTENT，NPU 增强是同步解码，
                             // 常在 holder 还离屏（高度已量到 0）时就跑完。若此刻不把视图高度
                             // 定下来，增强图会落进 0 高度 SSIV，要等下次 RV 布局（滚进可视区）
@@ -883,12 +966,17 @@ open class ReaderPageImageView @JvmOverloads constructor(
                                     val mBefore = lpBefore as? android.view.ViewGroup.MarginLayoutParams
                                     val viewWidth = this@ReaderPageImageView.width.takeIf { it > 0 }
                                         ?: this@ReaderPageImageView.context.resources.displayMetrics.widthPixels
-                                    val computedHeight = (bmp.height * viewWidth / bmp.width.toFloat()).toInt()
+                                    val computedHeight = if (chunks != null) {
+                                        chunkDisplayHeight(viewWidth)
+                                    } else {
+                                        (bmp.height * viewWidth / bmp.width.toFloat()).toInt()
+                                    }
                                     this@ReaderPageImageView.layoutParams?.height = computedHeight
                                     this@ReaderPageImageView.requestLayout()
                                     eu.kanade.tachiyomi.diagnostic.DiagLog.d(
                                         "WebtoonLayout",
                                         "imgSet page=$pageIndex bmp=${bmp.width}x${bmp.height} " +
+                                            "chunks=${chunks?.chunks?.size ?: 0} " +
                                             "viewW=${this@ReaderPageImageView.width} viewH=${this@ReaderPageImageView.height} " +
                                             "useW=$viewWidth computedH=$computedHeight " +
                                             "lp=${lpBefore?.javaClass?.simpleName} lpW=${lpBefore?.width} " +

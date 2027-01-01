@@ -74,7 +74,12 @@ class WebtoonPageHolder(
     private var displayedEnhancedOverride: Boolean? = null
 
     fun isDisplayingFinalBitmap(): Boolean =
-        displayedBitmap() != null && (displayedEnhancedOverride ?: frame.currentImageEnhanced)
+        (frame.isChunkDisplay || displayedBitmap() != null) &&
+            (displayedEnhancedOverride ?: frame.currentImageEnhanced)
+
+    /** Komiho (2027-01-02): P1#5-P2 —— 当前是否分块显示（分镜收编/退出补齐跳过此类页，
+     * 由分镜自己的解码/增强路径负责，P3 再做分镜按块映射）。 */
+    fun isChunkDisplay(): Boolean = frame.isChunkDisplay
 
     /**
      * Komiho (2027-01-01): P1#4 缓存键的视图尺寸桶 —— 旋转 / 分屏 / 折叠屏展开后尺寸变化，
@@ -204,19 +209,20 @@ class WebtoonPageHolder(
         // 后重绑可直接命中（免 Coil 重解码 + 重增强）。失败/未增强不写。
         frame.onDecodeCompleted = { enhanced, aborted ->
             val p = page
-            val bmp = frame.displayedBitmap()
-            if (
-                p != null && enhanced && !aborted && renderedPage === p &&
-                bmp != null && !bmp.isRecycled
-            ) {
-                val bucket = viewBucket()
-                viewer.enhancedBitmapCache.put(
-                    p,
-                    bucket.first,
-                    bucket.second,
-                    renderedEnhancementKey,
-                    bmp,
-                )
+            // Komiho (2027-01-02): chunk 页不进 ebc —— 整页拼合位图超单张准入（P4 改分块键）。
+            // displayedBitmap() 在 chunk 模式会惰性拼合整图，必须先挡掉再取。
+            if (p != null && enhanced && !aborted && renderedPage === p && !frame.isChunkDisplay) {
+                val bmp = frame.displayedBitmap()
+                if (bmp != null && !bmp.isRecycled) {
+                    val bucket = viewBucket()
+                    viewer.enhancedBitmapCache.put(
+                        p,
+                        bucket.first,
+                        bucket.second,
+                        renderedEnhancementKey,
+                        bmp,
+                    )
+                }
             }
         }
     }
@@ -238,6 +244,9 @@ class WebtoonPageHolder(
             "bind page=${page.index} id=${System.identityHashCode(this)}",
         )
         this.page = page
+        // Komiho (2027-01-02): P1#5-P2 分块显示的稳定页键（chapterId:index）——
+        // 解码器产出与显示层消费共用；跨章预热不会与当前章同号页互撞。
+        frame.chunkPageKey = "${page.chapter.id}:${page.index}"
         displayedEnhancedOverride = null
         loadJob?.cancel()
         loadJob = scope.launch { loadPageAndProcessStatus() }

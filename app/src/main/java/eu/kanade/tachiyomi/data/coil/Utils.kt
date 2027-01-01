@@ -108,3 +108,24 @@ val Options.originalSizeDisplay: Boolean
     get() = getExtra(originalSizeDisplayKey)
 
 private val originalSizeDisplayKey = Extras.Key(default = false)
+
+// Komiho (2027-01-02): P1#5-P2 分块显示 —— 解码器对满足门控的超长页产出块列表存入
+// StripChunkStore，Coil 结果只回传首块作占位；显示层（ChunkedPageView）从 store 取块列表。
+// chunkPageKey = 稳定页键（chapterId:index），跨章预热不会与当前章同号页互撞。
+fun ImageRequest.Builder.chunkStrip(enable: Boolean) = apply {
+    extras[chunkStripKey] = enable
+}
+
+val Options.chunkStrip: Boolean
+    get() = getExtra(chunkStripKey)
+
+private val chunkStripKey = Extras.Key(default = false)
+
+fun ImageRequest.Builder.chunkPageKey(key: String) = apply {
+    extras[chunkPageKeyKey] = key
+}
+
+val Options.chunkPageKey: String
+    get() = getExtra(chunkPageKeyKey)
+
+private val chunkPageKeyKey = Extras.Key(default = "")

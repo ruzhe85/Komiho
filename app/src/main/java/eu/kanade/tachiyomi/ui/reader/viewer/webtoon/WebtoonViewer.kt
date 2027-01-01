@@ -1820,6 +1820,9 @@ class WebtoonViewer(
         var filed = 0
         for (holder in holders) {
             holder.suspendForPanelMode()
+            // Komiho (2027-01-02): P1#5-P2 —— 分块显示的页不进分镜收编（整页是 5 块位图，
+            // 没有单张整页位图可收编），由分镜自己的解码/增强路径负责（P3 按块映射）。
+            if (holder.isChunkDisplay()) continue
             val page = holder.boundPage()
             val bitmap = holder.displayedBitmap()
             if (page == null || bitmap == null) continue
@@ -1851,6 +1854,8 @@ class WebtoonViewer(
         for (i in 0 until recycler.childCount) {
             val child = recycler.getChildAt(i) ?: continue
             val holder = recycler.getChildViewHolder(child) as? WebtoonPageHolder ?: continue
+            // Komiho (2027-01-02): P1#5-P2 —— 分块显示的页不进退出补齐（同收编跳过）。
+            if (holder.isChunkDisplay()) continue
             val page = holder.boundPage() ?: continue
             val bitmap = holder.displayedBitmap()?.takeIf { !it.isRecycled } ?: continue
             // Komiho (2027-01-01): 与 pauseHoldersForPanelMode 同口径 —— 用显示位图的真实来源
