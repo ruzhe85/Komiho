@@ -67,6 +67,17 @@ object MihonSyEnhancer {
      */
     private const val MAX_SEGMENTED_OUTPUT_PIXELS = 64_000_000L
 
+    /**
+     * Komiho (2027-01-01): P1#5 分块显示的字节口径（取代「36MP」分段分界）。
+     *  - [CHUNK_TRIGGER_BYTES]：2x 输出字节超过此值即走分块路径（不再要求 >36MP）——
+     *    实测 960×9333 → 1920×18666 = 143MB 属于 ≤36MP 巨型页，同样需要分块；
+     *  - [CHUNK_MAX_BYTES]：单块位图字节上限（10MP ≈ 40MB），保证块高 < 16384
+     *    （可拿 HARDWARE 位图）且 ≤ 增强缓存单张准入线。
+     */
+    private const val CHUNK_TRIGGER_BYTES = 32L shl 20
+
+    private const val CHUNK_MAX_BYTES = 40L shl 20
+
     /** 分段时每段输入像素预算（3MP → 段输出 ≤12MP ≈ 48MB），决定每段高度与瞬时峰值。 */
     private const val MAX_SEGMENT_INPUT_PIXELS = 3_000_000L
 
@@ -306,7 +317,7 @@ object MihonSyEnhancer {
         // Komiho (2026-12-29): 超长条漫分段增强 —— 整图输出超 36MP 但开关开、长条且 ≤64MP
         // 时改走分段路径；其余超限情况保持原样整页 skip。
         val segmentLongStrip = mode == ENHANCE_MODE_AI_UPX2 &&
-            exceedsOutputCap(input, mode, preferences) &&
+            outputPixelsFor(input, mode, preferences) * 4.0 > CHUNK_TRIGGER_BYTES &&
             canSegmentLongStrip(input, preferences)
         if (mode != 0 && exceedsOutputCap(input, mode, preferences) && !segmentLongStrip) {
             logcat(LogPriority.WARN) {
@@ -566,8 +577,8 @@ object MihonSyEnhancer {
      *  - 长条条漫（高/宽 > [TALL_STRIP_ASPECT]），普通页/页漫不走；
      *  - 按模型实际 scale 计算的整图输出 ≤ [MAX_SEGMENTED_OUTPUT_PIXELS]（64MP）。
      *
-     * 只在「整图输出超 36MP」时被调用，所以 ≤36MP 的图永远走原路径；本判断也不接触
-     * fit gate（那是解码侧 `skipAi` 的事）。
+     * 只在「2x 输出字节 > CHUNK_TRIGGER_BYTES」时被调用（P1#5 字节口径）；≤ 触发线的图
+     * 走原路径。本判断也不接触 fit gate（那是解码侧 `skipAi` 的事）。
      */
     private fun canSegmentLongStrip(
         input: Bitmap,
@@ -678,13 +689,16 @@ object MihonSyEnhancer {
      *  - 面积回缩、capOutputSize 等整图后处理留给调用方在拼接完成后统一做（最终位图会按
      *    36MP 收口：超过 Android 硬件 Canvas 单张位图绘制上限的 200MB 位图会直接崩溃）。
      */
-    private fun enhanceSegmentedStrip(
+    private fun enhanceSegmentedStripBands(
         input: Bitmap,
         preferences: ReaderPreferences,
         sourceTag: String,
         timing: Waifu2x.Timing?,
         pageIndex: Int,
-    ): Bitmap? {
+        // Komiho (2027-01-01): P1#5 —— 每段推理完成后把保留区交给 sink
+        //（raw、保留区 2x 起始行、2x 行数）。返回 false = 失败/被抢占。
+        sink: (raw: Bitmap, srcTop2x: Int, copyRows2x: Int) -> Unit,
+    ): Boolean {
         val width = input.width
         val height = input.height
         val model = resolveAiModel(preferences)
@@ -699,7 +713,7 @@ object MihonSyEnhancer {
             logcat(LogPriority.WARN) {
                 "Segmented strip: segment budget $segBudgetH too small for overlap $overlap"
             }
-            return null
+            return false
         }
         // 中段输入高度 = keptH + 2×overlap，必须 ≤ segBudgetH。
         val maxKeptH = segBudgetH - 2 * overlap
@@ -711,7 +725,6 @@ object MihonSyEnhancer {
             isAntiAlias = false
             isDither = false
         }
-        var finalBitmap: Bitmap? = null
         val startMs = SystemClock.uptimeMillis()
         var engine: Waifu2x.EngineKind? = null
         var waitSum = 0L
@@ -726,23 +739,6 @@ object MihonSyEnhancer {
                 "grayMask=$needGrayMask from=${sourceTag.ifEmpty { "?" }}",
         )
         try {
-            val allocated = try {
-                Bitmap.createBitmap(outWidth, outHeight, Bitmap.Config.ARGB_8888)
-            } catch (t: Throwable) {
-                logcat(LogPriority.WARN, t) {
-                    "Segmented strip: final bitmap allocation failed (${outWidth}x$outHeight)"
-                }
-                null
-            }
-            if (allocated == null) {
-                eu.kanade.tachiyomi.diagnostic.DiagLog.w(
-                    "Waifu2xSegment",
-                    "page=$pageIndex abort reason=alloc-final",
-                )
-                return null
-            }
-            finalBitmap = allocated
-            val outputBitmap = allocated
             var keepStart = 0
             var segIndex = 0
             while (keepStart < height) {
@@ -770,7 +766,7 @@ object MihonSyEnhancer {
                             "Waifu2xSegment",
                             "page=$pageIndex abort reason=alloc-seg index=$segIndex",
                         )
-                        return null
+                        return false
                     }
                     segInputRef = created
                     Canvas(created).drawBitmap(
@@ -806,7 +802,7 @@ object MihonSyEnhancer {
                             "page=$pageIndex abort reason=infer-null index=$segIndex/$plannedSegments " +
                                 "rows=[$keepStart,$keepEnd) aborted=${Waifu2x.wasAborted(pageIndex)}",
                         )
-                        return null
+                        return false
                     }
                     segOut = raw
                     val segEngine = Waifu2x.engineFor(pageIndex)
@@ -818,7 +814,7 @@ object MihonSyEnhancer {
                             "page=$pageIndex abort reason=engine-switch $engine->$segEngine " +
                                 "index=$segIndex",
                         )
-                        return null
+                        return false
                     }
                     if (segTiming.waitMs >= 0) waitSum += segTiming.waitMs
                     if (segTiming.procMs >= 0) procSum += segTiming.procMs
@@ -829,16 +825,9 @@ object MihonSyEnhancer {
                     }
                     retryLossSum += segTiming.retryLossMs
                     mask?.let { neutralizeChroma(raw, it, maskWidth) }
-                    // 1:1 整数拷贝有效行到最终位图（裁掉顶部重叠；输出坐标 = 源行 × outScale）。
-                    val dstTop = keepStart * outScale
-                    val srcTop = topTrim * outScale
-                    val copyRows = keepRows * outScale
-                    Canvas(outputBitmap).drawBitmap(
-                        raw,
-                        Rect(0, srcTop, outWidth, srcTop + copyRows),
-                        Rect(0, dstTop, outWidth, dstTop + copyRows),
-                        copyPaint,
-                    )
+                    // Komiho (2027-01-01): P1#5 —— 保留区交给 sink（拼接/分块由调用方决定），
+                    // 裁掉顶部重叠；2x 坐标 = 源行 × outScale。
+                    sink(raw, topTrim * outScale, keepRows * outScale)
                     eu.kanade.tachiyomi.diagnostic.DiagLog.d(
                         "Waifu2xSegment",
                         "page=$pageIndex seg=${segIndex + 1}/$plannedSegments " +
@@ -848,7 +837,7 @@ object MihonSyEnhancer {
                 } finally {
                     if (segOut != null && segOut !== segSrc && segOut !== segInputRef) segOut.recycle()
                     if (segSrc != null && segSrc !== segInputRef) segSrc.recycle()
-                    if (segInputRef != null && segInputRef !== finalBitmap) segInputRef.recycle()
+                    if (segInputRef != null) segInputRef.recycle()
                 }
                 segIndex++
                 keepStart = keepEnd
@@ -859,24 +848,221 @@ object MihonSyEnhancer {
                 it.nativeInferenceMs = if (pureValid) pureSum else -1L
                 it.retryLossMs = retryLossSum
             }
-            val result = outputBitmap
-            finalBitmap = null
             eu.kanade.tachiyomi.diagnostic.DiagLog.d(
                 "Waifu2xSegment",
                 "done page=$pageIndex segments=$segIndex engine=$engine " +
                     "totalMs=${SystemClock.uptimeMillis() - startMs} out=${outWidth}x$outHeight",
             )
-            return result
+            return true
         } catch (t: Throwable) {
             logcat(LogPriority.WARN, t) { "Segmented strip failed; keeping original" }
             eu.kanade.tachiyomi.diagnostic.DiagLog.w(
                 "Waifu2xSegment",
                 "page=$pageIndex abort reason=exception ${t.javaClass.simpleName}",
             )
-            return null
-        } finally {
-            finalBitmap?.recycle()
+            return false
         }
+    }
+
+    /**
+     * Komiho (2027-01-01): P1#5 分段增强的分块产出。
+     * chunks 自上而下排列、宽度一致；chunkRows2x[i] = chunks[i] 的 2x 行数；
+     * totalRows2x = Σ chunkRows2x。P1 阶段由 [composeStripChunks] 拼回单图走现有显示链路；
+     * P2 起显示层直接消费块列表（见 docs/webtoon-chunked-display-plan.md）。
+     */
+    data class StripChunks(
+        val chunks: List<Bitmap>,
+        val chunkRows2x: List<Int>,
+        val totalRows2x: Int,
+    )
+
+    /**
+     * Komiho (2027-01-01): P1#5 分段「分块产出」开关（拼合校验期 debug 用）。
+     * true = 分块产出 + 拼合校验；false = 旧的单图拼接路径（一键回退）。
+     */
+    @Volatile
+    private var segmentedChunkMode = true
+
+    /** debug-only：异常时一键回退旧单图拼接路径。 */
+    fun debugSetSegmentedChunkMode(enabled: Boolean) {
+        segmentedChunkMode = enabled
+    }
+
+    /**
+     * P1#5 分段增强入口：按 [segmentedChunkMode] 选择「分块产出 + 拼合校验」或旧单图拼接。
+     * 对外签名/失败语义不变（null = 失败/被抢占，调用方 markInterrupted 并保留原图）。
+     */
+    private fun enhanceSegmentedStrip(
+        input: Bitmap,
+        preferences: ReaderPreferences,
+        sourceTag: String,
+        timing: Waifu2x.Timing?,
+        pageIndex: Int,
+    ): Bitmap? {
+        if (!segmentedChunkMode) {
+            return enhanceSegmentedStripLegacy(input, preferences, sourceTag, timing, pageIndex)
+        }
+        val strip = enhanceSegmentedStripToChunks(input, preferences, sourceTag, timing, pageIndex)
+            ?: return null
+        // P1 拼合校验：按旧路径同一 cap 口径（MAX_ENHANCE_OUTPUT_PIXELS）拼回单图。
+        // 显示层 P2 起直接消费 StripChunks，本函数的拼合即退出历史舞台。
+        return composeStripChunks(strip, MAX_ENHANCE_OUTPUT_PIXELS)
+    }
+
+    /** 旧路径（P1#5 回退开关）：逐段拷进一张 2x 整图，行为与改造前逐位一致。 */
+    private fun enhanceSegmentedStripLegacy(
+        input: Bitmap,
+        preferences: ReaderPreferences,
+        sourceTag: String,
+        timing: Waifu2x.Timing?,
+        pageIndex: Int,
+    ): Bitmap? {
+        val outScale = resolveAiModel(preferences).scale.coerceAtLeast(1)
+        val copyPaint = Paint().apply {
+            isFilterBitmap = false
+            isAntiAlias = false
+            isDither = false
+        }
+        val outputBitmap = try {
+            Bitmap.createBitmap(
+                input.width * outScale,
+                input.height * outScale,
+                Bitmap.Config.ARGB_8888,
+            )
+        } catch (t: Throwable) {
+            logcat(LogPriority.WARN, t) {
+                "Segmented strip: final bitmap allocation failed " +
+                    "(${input.width * outScale}x${input.height * outScale})"
+            }
+            eu.kanade.tachiyomi.diagnostic.DiagLog.w(
+                "Waifu2xSegment",
+                "page=$pageIndex abort reason=alloc-final",
+            )
+            return null
+        }
+        val ok = enhanceSegmentedStripBands(input, preferences, sourceTag, timing, pageIndex) { raw, srcTop2x, copyRows2x ->
+            Canvas(outputBitmap).drawBitmap(
+                raw,
+                Rect(0, srcTop2x, input.width * outScale, srcTop2x + copyRows2x),
+                Rect(0, srcTop2x, input.width * outScale, srcTop2x + copyRows2x),
+                copyPaint,
+            )
+        }
+        if (!ok) {
+            runCatching { outputBitmap.recycle() }
+            return null
+        }
+        return outputBitmap
+    }
+
+    /** P1#5 分块产出：逐段推理，保留区按 [CHUNK_MAX_BYTES] 切成独立块位图。 */
+    private fun enhanceSegmentedStripToChunks(
+        input: Bitmap,
+        preferences: ReaderPreferences,
+        sourceTag: String,
+        timing: Waifu2x.Timing?,
+        pageIndex: Int,
+    ): StripChunks? {
+        val outScale = resolveAiModel(preferences).scale.coerceAtLeast(1)
+        val outWidth = input.width * outScale
+        val maxChunkRows2x = ((CHUNK_MAX_BYTES / 4) / outWidth).toInt().coerceAtLeast(1)
+        val chunks = ArrayList<Bitmap>()
+        val rows = ArrayList<Int>()
+        val copyPaint = Paint().apply {
+            isFilterBitmap = false
+            isAntiAlias = false
+            isDither = false
+        }
+        val ok = enhanceSegmentedStripBands(input, preferences, sourceTag, timing, pageIndex) { raw, srcTop2x, copyRows2x ->
+            var srcOff = srcTop2x
+            var left = copyRows2x
+            while (left > 0) {
+                val pieceRows = minOf(left, maxChunkRows2x)
+                // 分配失败会抛出并由 bands 的 catch 收口（记 abort、返回 false）。
+                val piece = Bitmap.createBitmap(outWidth, pieceRows, Bitmap.Config.ARGB_8888)
+                Canvas(piece).drawBitmap(
+                    raw,
+                    Rect(0, srcOff, outWidth, srcOff + pieceRows),
+                    Rect(0, 0, outWidth, pieceRows),
+                    copyPaint,
+                )
+                chunks += piece
+                rows += pieceRows
+                srcOff += pieceRows
+                left -= pieceRows
+            }
+        }
+        if (!ok) {
+            chunks.forEach { runCatching { it.recycle() } }
+            return null
+        }
+        return StripChunks(chunks, rows, input.height * outScale)
+    }
+
+    /**
+     * Komiho (2027-01-01): P1#5 拼合校验 —— 把分块按 2x 行数垂直拼回单图，并按
+     * [MAX_ENHANCE_OUTPUT_PIXELS] 收口（与旧路径 [capOutputSize] 同公式，尺寸逐位一致）。
+     * 块在绘制后立即回收（P1 阶段块无其他消费者）；P2 起显示层直接消费块列表，本函数退役。
+     */
+    private fun composeStripChunks(strip: StripChunks, maxPixels: Long): Bitmap? {
+        val chunk0 = strip.chunks.firstOrNull() ?: return null
+        val width = chunk0.width
+        val totalH = strip.chunkRows2x.sum()
+        if (totalH <= 0) return null
+        val pixels = width.toLong() * totalH.toLong()
+        val factor = if (pixels > maxPixels) {
+            sqrt(maxPixels.toDouble() / pixels.toDouble()).toFloat()
+        } else {
+            1f
+        }
+        val dstW = maxOf(1, (width * factor).roundToInt())
+        var dstH = maxOf(1, (totalH * factor).roundToInt())
+        // 两个维度各自四舍五入后乘积可能比 maxPixels 多出少量像素 → 外层 capOutputSize 会再触发
+        // 一次几乎无用的整图重采样并多打一条 WARN。这里先把高度减到 product ≤ maxPixels，
+        // 保证外层 cap 恒为 no-op（与旧路径「一次收口」语义一致）。
+        while (dstW.toLong() * dstH.toLong() > maxPixels && dstH > 1) {
+            dstH--
+        }
+        if (pixels > maxPixels) {
+            logcat(LogPriority.WARN) {
+                "Enhancement output cap: ${width}x$totalH (${pixels / 1_000_000}MP) " +
+                    "-> ${dstW}x$dstH (cap=${maxPixels / 1_000_000}MP)"
+            }
+        }
+        val out = try {
+            Bitmap.createBitmap(dstW, dstH, Bitmap.Config.ARGB_8888)
+        } catch (t: Throwable) {
+            logcat(LogPriority.WARN, t) { "Strip chunks compose failed (${dstW}x$dstH)" }
+            eu.kanade.tachiyomi.diagnostic.DiagLog.w(
+                "Waifu2xSegment",
+                "page compose abort reason=alloc-final ${dstW}x$dstH",
+            )
+            return null
+        }
+        val paint = Paint().apply { isFilterBitmap = true }
+        var dstTop = 0f
+        try {
+            for (chunk in strip.chunks) {
+                val dstChunkH = chunk.height * factor
+                Canvas(out).drawBitmap(
+                    chunk,
+                    null,
+                    android.graphics.RectF(0f, dstTop, dstW.toFloat(), dstTop + dstChunkH),
+                    paint,
+                )
+                dstTop += dstChunkH
+                if (!chunk.isRecycled) chunk.recycle()
+            }
+        } catch (t: Throwable) {
+            logcat(LogPriority.WARN, t) { "Strip chunks compose draw failed" }
+            return null
+        }
+        eu.kanade.tachiyomi.diagnostic.DiagLog.d(
+            "Waifu2xSegment",
+            "compose chunks=${strip.chunks.size} rows2x=${strip.totalRows2x} " +
+                "out=${out.width}x${out.height} factor=$factor",
+        )
+        return out
     }
 
     /**
