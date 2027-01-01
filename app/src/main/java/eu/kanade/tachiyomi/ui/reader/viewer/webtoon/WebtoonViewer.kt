@@ -52,6 +52,7 @@ import eu.kanade.tachiyomi.ui.reader.viewer.Viewer
 import eu.kanade.tachiyomi.ui.reader.viewer.ViewerNavigation.NavigationRegion
 import eu.kanade.tachiyomi.ui.reader.viewer.calculateChapterGap
 import eu.kanade.tachiyomi.ui.reader.viewer.isStandardImageStream
+import eu.kanade.tachiyomi.util.EnhanceBurst
 import eu.kanade.tachiyomi.util.EnhanceTimings
 import eu.kanade.tachiyomi.util.system.EinkMotion
 import eu.kanade.tachiyomi.util.waifu2x.Waifu2x
@@ -166,6 +167,61 @@ class WebtoonViewer(
 
     /** Komiho (2027-01-01): P1#4 增强结果缓存（跨 holder 重绑复用，免重解码+重增强）。 */
     val enhancedBitmapCache = WebtoonEnhancedBitmapCache()
+
+    /** Komiho (2027-01-01): P1#7 内存压力响应 —— 由 ReaderActivity.onTrimMemory 转发。 */
+    fun onTrimMemory(level: Int) {
+        enhancedBitmapCache.onTrimMemory(level)
+    }
+
+    /** Komiho (2027-01-01): P1#7 —— 停稳补算的延迟重排句柄（连点窗口内重试）。 */
+    private val settleReEnhanceRunnable = Runnable { performSettleReEnhance() }
+
+    /**
+     * Komiho (2027-01-01): P1#7 —— 滚动停稳后补算被抢占的页（对齐 Pager 的 maybeReEnhance）。
+     * 条漫此前没有这层兜底：被抢占的页停在原图，只能等重绑/回滚重进才重算。
+     */
+    private fun scheduleSettleReEnhance() {
+        if (panelModeActive) return
+        recycler.removeCallbacks(settleReEnhanceRunnable)
+        if (EnhanceBurst.isBursting) {
+            recycler.postDelayed(settleReEnhanceRunnable, SETTLE_REENHANCE_DELAY_MS)
+            return
+        }
+        performSettleReEnhance()
+    }
+
+    private fun performSettleReEnhance() {
+        if (panelModeActive) return
+        val preferences = readerPreferences
+        if (preferences.enhancementMode.get() == 0 && preferences.denoiseLevel.get() == 0) return
+        if (EnhanceBurst.isBursting) {
+            recycler.postDelayed(settleReEnhanceRunnable, SETTLE_REENHANCE_DELAY_MS)
+            return
+        }
+        val targets = ArrayList<WebtoonPageHolder>()
+        for (i in 0 until recycler.childCount) {
+            val child = recycler.getChildAt(i) ?: continue
+            val holder = recycler.getChildViewHolder(child) as? WebtoonPageHolder ?: continue
+            val page = holder.boundPage() ?: continue
+            if (page.skipEnhance) continue
+            if (holder.isDisplayingFinalBitmap()) continue
+            if (!EnhanceTimings.hasInterrupted(page.index)) continue
+            targets += holder
+        }
+        if (targets.isEmpty()) return
+        // 给这次补算开放行窗口（与 Pager 停稳补算同口径），否则会被连点判定挡在门外。
+        EnhanceBurst.openResumeWindow()
+        for (holder in targets) {
+            val page = holder.boundPage() ?: continue
+            if (!EnhanceTimings.takeInterrupted(page.index)) continue
+            // 放行已渲染守卫 → 重跑一次解码 + 增强（源走缓存 Buffer，零网络）。
+            holder.refreshAfterPanelMode(force = true)
+            eu.kanade.tachiyomi.diagnostic.DiagLog.d(
+                "Waifu2xReEnhance",
+                "page=${page.index} reason=settle-webtoon",
+            )
+        }
+    }
 
     /**
      * Distance to scroll when the user taps on one side of the recycler view.
@@ -318,6 +374,10 @@ class WebtoonViewer(
                     eu.kanade.tachiyomi.util.waifu2x.Waifu2x.setUiBusy(
                         newState == RecyclerView.SCROLL_STATE_DRAGGING,
                     )
+                    // Komiho (2027-01-01): P1#7 —— 滚动停稳后补算被抢占的页（pager maybeReEnhance 的对等物）。
+                    if (newState == RecyclerView.SCROLL_STATE_IDLE) {
+                        scheduleSettleReEnhance()
+                    }
                 }
 
                 override fun onScrolled(recyclerView: RecyclerView, dx: Int, dy: Int) {
@@ -2506,6 +2566,9 @@ private const val PANEL_RAW_CACHE_LIMIT = 3
 
 /** Komiho (2027-01-01): 进门收编上限（挂载优先），防 detached holder 位图把进场峰值拉爆。 */
 private const val PANEL_ADOPT_MAX_PAGES = 8
+
+/** Komiho (2027-01-01): 停稳补算在连点窗口内的重排间隔（ms，与 Pager 停稳补算同量级）。 */
+private const val SETTLE_REENHANCE_DELAY_MS = 150L
 /** 分镜模式向后预取超分的页数。 */
 private const val PANEL_ENHANCE_PREFETCH_PAGES = 3
 /** 条漫分镜「平移 / 覆盖」切换动画时长，与页漫点击翻页一致。 */
