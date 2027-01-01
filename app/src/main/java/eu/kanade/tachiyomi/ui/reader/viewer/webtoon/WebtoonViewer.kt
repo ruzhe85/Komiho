@@ -1167,12 +1167,29 @@ class WebtoonViewer(
                             val segS = maxOf(t, cTop)
                             val segE = minOf(b, cEnd)
                             if (segE > segS && !c.isRecycled) {
-                                cv.drawBitmap(
-                                    c,
-                                    android.graphics.Rect(l, segS - cTop, r, segE - cTop),
-                                    android.graphics.Rect(0, segS - t, outW, segE - t),
-                                    pt,
-                                )
+                                // Komiho (2027-01-02): 块是 HARDWARE 位图，软件 Canvas（切片是
+                                // ARGB_8888 软件位图）不能直接画硬件位图 —— 先拷贝一份软件副本
+                                // 再画，画完立即回收（仅切片覆盖到的块会拷）。
+                                var srcBmp: android.graphics.Bitmap? = c
+                                if (c.config == android.graphics.Bitmap.Config.HARDWARE) {
+                                    srcBmp = try {
+                                        c.copy(android.graphics.Bitmap.Config.ARGB_8888, false)
+                                    } catch (err: Throwable) {
+                                        null
+                                    }
+                                }
+                                if (srcBmp != null && !srcBmp.isRecycled) {
+                                    try {
+                                        cv.drawBitmap(
+                                            srcBmp,
+                                            android.graphics.Rect(l, segS - cTop, r, segE - cTop),
+                                            android.graphics.Rect(0, segS - t, outW, segE - t),
+                                            pt,
+                                        )
+                                    } finally {
+                                        if (srcBmp !== c) runCatching { srcBmp.recycle() }
+                                    }
+                                }
                             }
                             cTop = cEnd
                         }
