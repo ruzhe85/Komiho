@@ -75,6 +75,18 @@ val Options.prewarm: Boolean
 
 private val prewarmKey = Extras.Key(default = false)
 
+// Komiho (2027-01-01): 诊断用 —— 分镜增强 worker 的 Coil 请求单独标记，日志里
+// Waifu2xTiming 的 from= 得以区分「panel#N」与 holder#N / prewarm#N
+// （基线排查时 from=holder#N 混着 panel worker 的推理，导致重复推理来源只能反推）。
+fun ImageRequest.Builder.panelDecode(enable: Boolean) = apply {
+    extras[panelDecodeKey] = enable
+}
+
+val Options.panelDecode: Boolean
+    get() = getExtra(panelDecodeKey)
+
+private val panelDecodeKey = Extras.Key(default = false)
+
 // Komiho: 诊断用 —— 请求所属页的序号（-1 = 未知），用于判断并发请求是否落在同一页。
 fun ImageRequest.Builder.pageIndex(index: Int) = apply {
     extras[pageIndexKey] = index

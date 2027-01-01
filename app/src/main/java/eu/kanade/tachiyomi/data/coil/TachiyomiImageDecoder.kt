@@ -283,8 +283,12 @@ class TachiyomiImageDecoder(private val resources: ImageSource, private val opti
                         // Komiho 诊断：来源标识 = 谁发起的 + 第几页。
                         // 用来判断并发增强请求是「同一页被算了两遍」还是「相邻两页各一次」——
                         // 同包内取 top-level 扩展，无需 import。
-                        val sourceTag = (if (options.prewarm) "prewarm" else "holder") +
-                            "#${options.pageIndex}"
+                        // Komiho (2027-01-01): 来源三态：panel（分镜增强 worker）/ prewarm / holder。
+                        val sourceTag = when {
+                            options.panelDecode -> "panel"
+                            options.prewarm -> "prewarm"
+                            else -> "holder"
+                        } + "#${options.pageIndex}"
                         // Komiho: 角标口径 = 「解码 + 增强」的**实际计算**耗时（剔除等锁）。
                         // `gpuWaitMs` 是**两段**等锁之和（MihonSyEnhancer 给的 totalWaitMs）——
                         // 只剔第一段不够：nativeProcess 内部还有一次 g_lock 排队。

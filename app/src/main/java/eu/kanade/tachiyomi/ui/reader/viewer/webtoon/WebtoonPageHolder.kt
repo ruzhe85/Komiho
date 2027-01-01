@@ -76,6 +76,18 @@ class WebtoonPageHolder(
     fun isDisplayingFinalBitmap(): Boolean =
         displayedBitmap() != null && (displayedEnhancedOverride ?: frame.currentImageEnhanced)
 
+    /**
+     * Komiho (2027-01-01): P1#4 缓存键的视图尺寸桶 —— 旋转 / 分屏 / 折叠屏展开后尺寸变化，
+     * 键不同 → 不会复用按旧视图尺寸生成的位图（areaDownscale 依赖视图尺寸）。
+     */
+    private fun viewBucket(): Pair<Int, Int> {
+        val w = viewer.recycler.width.takeIf { it > 0 }
+            ?: viewer.activity.resources.displayMetrics.widthPixels
+        val h = viewer.recycler.height.takeIf { it > 0 }
+            ?: viewer.activity.resources.displayMetrics.heightPixels
+        return w to h
+    }
+
     private var panelNeedsRefresh = false
 
     /** 进入分镜模式：取消 holder 正在进行的解码/增强请求，避免和分镜抢占 NPU。 */
@@ -186,6 +198,25 @@ class WebtoonPageHolder(
         frame.onEnhanceStatusChanged = { status ->
             if (!viewer.isPanelModeActive && viewer.currentPage === page) {
                 viewer.activity.viewModel.setEnhanceStatus(status)
+            }
+        }
+        // Komiho (2027-01-01): P1#4 —— Coil 解码成功且为终态图时写进增强缓存，滚出 view cache
+        // 后重绑可直接命中（免 Coil 重解码 + 重增强）。失败/未增强不写。
+        frame.onDecodeCompleted = { enhanced, aborted ->
+            val p = page
+            val bmp = frame.displayedBitmap()
+            if (
+                p != null && enhanced && !aborted && renderedPage === p &&
+                bmp != null && !bmp.isRecycled
+            ) {
+                val bucket = viewBucket()
+                viewer.enhancedBitmapCache.put(
+                    p,
+                    bucket.first,
+                    bucket.second,
+                    renderedEnhancementKey,
+                    bmp,
+                )
             }
         }
     }
@@ -396,6 +427,41 @@ class WebtoonPageHolder(
             )
             return
         }
+
+        // Komiho (2027-01-01): P1#4 —— 增强结果缓存命中：滚出 view cache 再回来直接复用终态位图，
+        // 免掉完整 Coil 重解码 + 重增强（基线：22 页 39 次推理，17 次重复）。
+        // 键含视图尺寸桶与 enhancementCacheKey：旋转/分屏/改设置后键不同，不会复用到错尺寸位图。
+        val vb = viewBucket()
+        viewer.enhancedBitmapCache.get(currentPage, vb.first, vb.second, enhancementKey)
+            ?.takeIf { !it.isRecycled }?.let { cached ->
+                displayedEnhancedOverride = true
+                withUIContext {
+                    frame.pageIndex = currentPage.index
+                    frame.pageBackground = null
+                    if (frame.displayedBitmap() !== cached) {
+                        frame.setImage(BitmapDrawable(frame.resources, cached), imageConfig())
+                    }
+                    frame.setKnownEnhanceStatus("OK")
+                    if (cached.width > 0) {
+                        val viewWidth = frame.width.takeIf { it > 0 }
+                            ?: frame.context.resources.displayMetrics.widthPixels
+                        frame.layoutParams?.let { lp ->
+                            lp.height = (cached.height * viewWidth / cached.width.toFloat()).toInt()
+                            frame.requestLayout()
+                        }
+                    }
+                    removeErrorLayout()
+                }
+                renderedPage = currentPage
+                renderedEnhancementMode = enhancementMode
+                renderedEnhancementKey = enhancementKey
+                eu.kanade.tachiyomi.diagnostic.DiagLog.d(
+                    KOMIHA_WEBTOON_TAG,
+                    "render page=${currentPage.index} source=enhanced-cache " +
+                        "id=${System.identityHashCode(this)}",
+                )
+                return
+            }
 
         // Komiho (2026-11-05): PDF 渲染兜底页直接给位图 —— 与分页模式同一条旁路，
         // 省掉「栅格化 → 编码成 WebP/JPEG → 再解码」的往返（编码 250–470ms/页 + 解码 ~40ms）。

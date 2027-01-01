@@ -35,6 +35,7 @@ import eu.kanade.tachiyomi.data.coil.customDecoder
 import eu.kanade.tachiyomi.data.coil.enhanced
 import eu.kanade.tachiyomi.data.coil.originalSizeDisplay
 import eu.kanade.tachiyomi.data.coil.pageIndex
+import eu.kanade.tachiyomi.data.coil.panelDecode
 import eu.kanade.tachiyomi.data.download.DownloadManager
 import eu.kanade.tachiyomi.source.model.Page
 import eu.kanade.tachiyomi.ui.reader.ReaderActivity
@@ -162,6 +163,9 @@ class WebtoonViewer(
      * Configuration used by this viewer, like allow taps, or crop image borders.
      */
     val config = WebtoonConfig(scope)
+
+    /** Komiho (2027-01-01): P1#4 增强结果缓存（跨 holder 重绑复用，免重解码+重增强）。 */
+    val enhancedBitmapCache = WebtoonEnhancedBitmapCache()
 
     /**
      * Distance to scroll when the user taps on one side of the recycler view.
@@ -803,8 +807,12 @@ class WebtoonViewer(
             panelLoadRetries = 0
             updatePanelEnhanceStatus(panel)
             notifyPanelPageLoaded(panel)
-            trimPanelCachesForPanel(panel)
+            // Komiho (2027-01-01): 先 schedule 再 trim —— schedule 把当前格+预取页写进
+            // panelWantedPages，随后 trim 的 keep 集包含它们，避免「刚收编的页被 trim 裁掉 →
+            // schedule 立刻排进 pending → worker 重算」的裁剪-重算回路（基线日志实证：
+            // 22 页 39 次推理，17 次重复，约 2/3 发生在分镜会话内）。
             schedulePanelEnhancements(index)
+            trimPanelCachesForPanel(panel)
             prewarmAdjacentPanelPages(index)
             maybePrefetchPanelRange()
             return
@@ -1149,6 +1157,8 @@ class WebtoonViewer(
             .customDecoder(true)
             .originalSizeDisplay(config.originalSize)
             .pageIndex(pageIndex)
+            // Komiho (2027-01-01): 诊断标记 —— 日志 from=panel#N，与 holder 来源区分开。
+            .panelDecode(true)
             .size(pageWidth, height)
             .precision(Precision.INEXACT)
             .cropBorders(cropBorders)
@@ -1397,11 +1407,9 @@ class WebtoonViewer(
         }
     }
 
-    /** [bitmap] 是否正被任一 holder 的 SSIV 作为显示位图（身份比较）。 */
+    /** [bitmap] 是否正被任一已绑定 holder（含 view cache 里的 detached）作为显示位图（身份比较）。 */
     private fun isBitmapDisplayedByAnyHolder(bitmap: Bitmap): Boolean {
-        for (i in 0 until recycler.childCount) {
-            val child = recycler.getChildAt(i) ?: continue
-            val holder = recycler.getChildViewHolder(child) as? WebtoonPageHolder ?: continue
+        for (holder in adapter.pageHoldersSnapshot()) {
             if (holder.displayedBitmap() === bitmap) return true
         }
         return false
@@ -1419,7 +1427,7 @@ class WebtoonViewer(
                 "handoff=${panelHandoffBitmaps.size}/${setBytes(panelHandoffBitmaps.values)}B " +
                 "shared=${holderSharedBitmaps.size}/${setBytes(holderSharedBitmaps)}B " +
                 "deferred=${panelDeferredRecycles.size}/${setBytes(panelDeferredRecycles)}B"
-        }
+        } + " " + enhancedBitmapCache.stats()
         eu.kanade.tachiyomi.diagnostic.MemoryDiag.snapshot("panel:$where", summary)
     }
 
@@ -1675,35 +1683,50 @@ class WebtoonViewer(
     }
 
     private fun pauseHoldersForPanelMode() {
+        // Komiho (2027-01-01): 收编范围从「挂载子 view」扩到 adapter 登记的全部已绑定 holder
+        // （含 view cache 里 detached 的）—— 它们手里的现成增强位图以前不会被收编，进入分镜
+        // 后在 cache 里查无此页，worker 只能重算（基线日志实证 page 12 曾因 holder 滑出屏幕
+        // 在 13:02:14 被重算）。detached holder 同样要 suspend，避免在途 Coil 请求抢占分镜。
+        // 收编上限 [PANEL_ADOPT_MAX_PAGES] 张（挂载优先）：detached 最多 8 个，全收编最坏
+        // ~13 张 × 22.5MB ≈ 290MB 会把进场瞬时峰值抬高；8 张与进入后 keep 集量级一致。
+        val attached = ArrayList<WebtoonPageHolder>()
         for (i in 0 until recycler.childCount) {
             val child = recycler.getChildAt(i) ?: continue
-            val holder = recycler.getChildViewHolder(child) as? WebtoonPageHolder ?: continue
+            (recycler.getChildViewHolder(child) as? WebtoonPageHolder)?.let { attached += it }
+        }
+        val attachedSet = attached.toHashSet()
+        val holders = attached + adapter.pageHoldersSnapshot().filter { it !in attachedSet }
+        var filed = 0
+        for (holder in holders) {
             holder.suspendForPanelMode()
-            // 直接复用 holder 已解码/已增强的位图：同一页只留一份内存，不再重新解码。
             val page = holder.boundPage()
             val bitmap = holder.displayedBitmap()
-            if (page != null && bitmap != null) {
-                // Komiho (2027-01-01): P0#2 —— 「是否终态图」改用 holder 显示位图的真实来源
-                // （Coil 成功回调 / 分镜交接 / PDF 增强），不再按偏好猜。AI 失败保持原图的页
-                // 以前会被误标进超分槽，导致状态误报、真原图被 evictRawForEnhancedPages 淘汰。
-                val enhanced = holder.isDisplayingFinalBitmap()
-                synchronized(panelBitmapLock) {
-                    holderSharedBitmaps += bitmap
-                    val target = if (enhanced) panelEnhancedCache else panelRawCache
-                    target.put(page.index, bitmap)?.let { old ->
-                        if (old !== bitmap) releasePanelBitmap(old)
-                    }
+            if (page == null || bitmap == null) continue
+            if (filed >= PANEL_ADOPT_MAX_PAGES) continue
+            filed++
+            // 直接复用 holder 已解码/已增强的位图：同一页只留一份内存，不再重新解码。
+            // Komiho (2027-01-01): P0#2 —— 「是否终态图」改用 holder 显示位图的真实来源
+            // （Coil 成功回调 / 分镜交接 / PDF 增强），不再按偏好猜。AI 失败保持原图的页
+            // 以前会被误标进超分槽，导致状态误报、真原图被 evictRawForEnhancedPages 淘汰。
+            val enhanced = holder.isDisplayingFinalBitmap()
+            synchronized(panelBitmapLock) {
+                holderSharedBitmaps += bitmap
+                val target = if (enhanced) panelEnhancedCache else panelRawCache
+                target.put(page.index, bitmap)?.let { old ->
+                    if (old !== bitmap) releasePanelBitmap(old)
                 }
-                eu.kanade.tachiyomi.diagnostic.DiagLog.d(
-                    "PanelBitmapGuard",
-                    "adopt page=${page.index} enhanced=$enhanced ${bitmap.width}x${bitmap.height}",
-                )
             }
+            eu.kanade.tachiyomi.diagnostic.DiagLog.d(
+                "PanelBitmapGuard",
+                "adopt page=${page.index} enhanced=$enhanced ${bitmap.width}x${bitmap.height}",
+            )
         }
     }
 
     /** 退出分镜前补齐当前在屏页的位图，避免位置恢复后新露出的页再跑一次 NPU。 */
     private fun collectVisibleHolderBitmapsForExit() {
+        // Komiho (2027-01-01): 退出补齐只扫挂载子 view（在屏页）—— detached 位图不拉进 handoff，
+        // 避免退出瞬间 handoff 膨胀（最多可到十余张 × 22.5MB）。进门收编另有上限。
         for (i in 0 until recycler.childCount) {
             val child = recycler.getChildAt(i) ?: continue
             val holder = recycler.getChildViewHolder(child) as? WebtoonPageHolder ?: continue
@@ -2480,6 +2503,9 @@ private const val PANEL_LOAD_RETRY_DELAY_MS = 400L
 private const val PANEL_ENHANCED_CACHE_LIMIT = 3
 /** 分镜模式内共享页位图缓存数：直接复用 holder 已解码位图，避免重复解码与重复占用。 */
 private const val PANEL_RAW_CACHE_LIMIT = 3
+
+/** Komiho (2027-01-01): 进门收编上限（挂载优先），防 detached holder 位图把进场峰值拉爆。 */
+private const val PANEL_ADOPT_MAX_PAGES = 8
 /** 分镜模式向后预取超分的页数。 */
 private const val PANEL_ENHANCE_PREFETCH_PAGES = 3
 /** 条漫分镜「平移 / 覆盖」切换动画时长，与页漫点击翻页一致。 */

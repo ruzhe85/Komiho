@@ -26,6 +26,16 @@ class WebtoonAdapter(val viewer: WebtoonViewer) : RecyclerView.Adapter<RecyclerV
     var currentChapter: ReaderChapter? = null
 
     /**
+     * Komiho (2027-01-01): 所有已绑定页 holder 的登记表 —— 含滚出屏后仍在 view cache 里的
+     * detached holder（`recycler.childCount` 只看得到挂载的，收编会漏掉它们手里的现成位图）。
+     * 绑定即登记、真正回收（onViewRecycled）才移除。
+     */
+    private val boundPageHolders = LinkedHashMap<WebtoonPageHolder, ReaderPage>()
+
+    /** 快照当前所有已绑定页 holder（主线程调用）。 */
+    fun pageHoldersSnapshot(): List<WebtoonPageHolder> = boundPageHolders.keys.toList()
+
+    /**
      * Context that has been wrapped to use the correct theme values based on the
      * current app theme and reader background color
      */
@@ -119,7 +129,10 @@ class WebtoonAdapter(val viewer: WebtoonViewer) : RecyclerView.Adapter<RecyclerV
     override fun onBindViewHolder(holder: RecyclerView.ViewHolder, position: Int) {
         val item = items[position]
         when (holder) {
-            is WebtoonPageHolder -> holder.bind(item as ReaderPage)
+            is WebtoonPageHolder -> {
+                boundPageHolders[holder] = item as ReaderPage
+                holder.bind(item)
+            }
             is WebtoonTransitionHolder -> holder.bind(item as ChapterTransition)
         }
     }
@@ -136,7 +149,10 @@ class WebtoonAdapter(val viewer: WebtoonViewer) : RecyclerView.Adapter<RecyclerV
      */
     override fun onViewRecycled(holder: RecyclerView.ViewHolder) {
         when (holder) {
-            is WebtoonPageHolder -> holder.recycle()
+            is WebtoonPageHolder -> {
+                boundPageHolders.remove(holder)
+                holder.recycle()
+            }
             is WebtoonTransitionHolder -> holder.recycle()
         }
     }
