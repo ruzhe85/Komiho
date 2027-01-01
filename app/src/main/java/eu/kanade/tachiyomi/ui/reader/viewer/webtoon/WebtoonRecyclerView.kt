@@ -192,6 +192,13 @@ class WebtoonRecyclerView @JvmOverloads constructor(
     private fun setScaleRate(rate: Float) {
         scaleX = rate
         scaleY = rate
+        // Komiho (2027-01-02): 缩放时切到硬件层渲染 —— 子 view（页条目）先在层内按 1:1 绘制成
+        // 离屏纹理，再整层按 rate 合成。否则每个缩放后的页条目会被 HWUI 各自把裁剪框吸附到
+        // 设备像素，相邻两页边界可能各自向内取整 1px，在页交界露出阅读底色（1px 缝随滚动/
+        // 缩放的亚像素位置时有时无、移动时闪动，放大到特定比例会消失）。整层合成后层内是连续
+        // 像素，不再有页间缝。
+        val target = if (rate != DEFAULT_RATE) LAYER_TYPE_HARDWARE else LAYER_TYPE_NONE
+        if (layerType != target) setLayerType(target, null)
     }
 
     fun onScale(scaleFactor: Float) {
