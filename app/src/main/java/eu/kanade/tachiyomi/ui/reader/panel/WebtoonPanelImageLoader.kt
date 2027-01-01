@@ -93,6 +93,35 @@ object WebtoonPanelImageLoader {
 
     private fun readBytes(page: ReaderPage): ByteArray? {
         val streamFn = page.stream ?: return null
-        return streamFn().use { it.readBytes() }
+        return streamFn().use { input ->
+            // Komiho (2027-01-01): P1#6 —— 精确一次分配。InputStream.readBytes() 走
+            // ByteArrayOutputStream 倍增扩容，整页 5~20MB 级时峰值可达 2× 且多一次拷贝；
+            // 文件流 available() 即剩余长度，可按大小一次分配读完。available 偏小时
+            // （非文件流）补读剩余并回退增量拼接，保证不截断。
+            val size = runCatching { input.available() }.getOrDefault(0)
+            if (size <= 0) return@use input.readBytes()
+            val buf = ByteArray(size)
+            var off = 0
+            var eof = false
+            while (off < size) {
+                val read = input.read(buf, off, size - off)
+                if (read <= 0) {
+                    eof = true
+                    break
+                }
+                off += read
+            }
+            if (!eof) {
+                val extra = input.read()
+                if (extra != -1) {
+                    val out = java.io.ByteArrayOutputStream(size + 4096)
+                    out.write(buf, 0, off)
+                    out.write(extra)
+                    input.copyTo(out)
+                    return@use out.toByteArray()
+                }
+            }
+            if (off == size) buf else buf.copyOf(off)
+        }
     }
 }

@@ -133,6 +133,10 @@ class WebtoonViewer(
     private var panelTransitionPage: PanelTransitionPageState? = null
     private var panelSessionId = 0L
     private val panelProfiles = HashMap<Int, WebtoonPanelDetector.PageProfile>()
+
+    /** Komiho (2027-01-01): P1#6 profile 跨会话保留的条件键（页列表身份 + 裁边设置）。 */
+    private var panelProfilesPageList: List<ReaderPage>? = null
+    private var panelProfilesCropKey: String? = null
     private var panelRangeStart = 0
     private var panelRangeEnd = -1
     private var panels: List<WebtoonPanel> = emptyList()
@@ -697,7 +701,14 @@ class WebtoonViewer(
         panelTransitionPage = null
         panelEnhanceStatusByPage.clear()
         activity.viewModel.setEnhanceStatus(null)
-        panelProfiles.clear()
+        // Komiho (2027-01-01): P1#6 解码复用 —— profile 跨分镜会话保留（退出不再清空），
+        // 只有页列表或裁边设置变了才失效：避免每次进分镜都重新读字节 + 解码预览图做检测。
+        val profileCropKey = "${panelCropBorders()}/${panelCropAggressive()}"
+        if (panelProfilesPageList !== pages || panelProfilesCropKey != profileCropKey) {
+            panelProfiles.clear()
+            panelProfilesPageList = pages
+            panelProfilesCropKey = profileCropKey
+        }
         panels = emptyList()
         currentPanelIndex = -1
         panelExtending = false
@@ -775,6 +786,29 @@ class WebtoonViewer(
                 continue
             }
             val page = panelPages.getOrNull(index) ?: continue
+            // Komiho (2027-01-01): P1#6 解码复用 —— 分镜位图缓存里已有该页的软件位图
+            // （原图槽/未超分的增强图）时，直接缩成 360 宽预览做检测，省掉 readBytes +
+            // 预览解码。HARDWARE 位图读不了像素；位图本身已是 360 宽时 createScaledBitmap
+            // 会返回同一对象（不能回收），这两种情况都回退原预览路径。
+            val reusedPreview = synchronized(panelBitmapLock) {
+                val cand = panelRawCache[index] ?: panelEnhancedCache[index]
+                if (cand != null && !cand.isRecycled &&
+                    cand.config != Bitmap.Config.HARDWARE &&
+                    cand.width != WebtoonPanelDetector.PREVIEW_WIDTH
+                ) {
+                    runCatching { WebtoonPanelImageLoader.scalePreview(cand) }.getOrNull()
+                } else {
+                    null
+                }
+            }
+            if (reusedPreview != null) {
+                try {
+                    result[index] = WebtoonPanelDetector.profileFromBitmap(index, reusedPreview)
+                } finally {
+                    runCatching { reusedPreview.recycle() }
+                }
+                continue
+            }
             // 分镜检测固定从原图解小预览：不受 NPU/增强像素影响，保证跨页白行判定稳定。
             if (!ensurePageReady(page)) continue
             val preview = WebtoonPanelImageLoader.loadPreview(page, crop, aggressive) ?: continue
@@ -1075,10 +1109,12 @@ class WebtoonViewer(
                 val maxTrim = ((bitmap.width * PANEL_SEAM_TRIM_MAX_PREVIEW_ROWS) /
                     WebtoonPanelDetector.PREVIEW_WIDTH).toInt().coerceAtLeast(1)
                 val pixels = IntArray(bitmap.width)
+                // Komiho (2027-01-01): HARDWARE 位图读不了像素 —— 用检测阶段预览行标记回退（P1#6）。
+                val profile = panelProfiles[slice.pageIndex]
                 if (index > 0) {
                     var trimmed = 0
                     while (top < bottom - 1 && trimmed < maxTrim &&
-                        isSeamWhiteRow(bitmap, top, left, right, pixels)
+                        isSeamBlankRow(bitmap, profile, top, left, right, pixels)
                     ) {
                         top++
                         trimmed++
@@ -1087,7 +1123,7 @@ class WebtoonViewer(
                 if (index < lastIndex) {
                     var trimmed = 0
                     while (bottom > top + 1 && trimmed < maxTrim &&
-                        isSeamWhiteRow(bitmap, bottom - 1, left, right, pixels)
+                        isSeamBlankRow(bitmap, profile, bottom - 1, left, right, pixels)
                     ) {
                         bottom--
                         trimmed++
@@ -1111,6 +1147,31 @@ class WebtoonViewer(
         // 跨页分镜必须所有切片齐全才能显示，缺页时宁可等齐也不要只显示其中一页的残片。
         if (result.size != panel.slices.size) return emptyList()
         return result
+    }
+
+    /**
+     * Komiho (2027-01-01): 缝裁行判定（P1#6 缝裁软件化）：
+     *  - 软件位图：保持原像素精判 [isSeamWhiteRow]；
+     *  - HARDWARE 位图（超分增强产物）：读不了像素，旧实现 [isSeamWhiteRow] 直接返回 false
+     *    导致超分页拼缝白边静默保留。改用检测阶段的预览行空白标记（[PageProfile.blankRows]），
+     *    把整页行 y 按比例映射到预览行（y*profile.height/bitmap.height）。
+     */
+    private fun isSeamBlankRow(
+        bitmap: Bitmap,
+        profile: WebtoonPanelDetector.PageProfile?,
+        y: Int,
+        left: Int,
+        right: Int,
+        pixels: IntArray,
+    ): Boolean {
+        if (bitmap.config != Bitmap.Config.HARDWARE) {
+            return isSeamWhiteRow(bitmap, y, left, right, pixels)
+        }
+        if (profile == null || profile.height <= 0 || profile.blankRows.isEmpty()) return false
+        if (bitmap.height <= 0) return false
+        val py = ((y.toLong() * profile.height) / bitmap.height).toInt()
+            .coerceIn(0, profile.blankRows.size - 1)
+        return profile.blankRows[py]
     }
 
     private fun isSeamWhiteRow(
@@ -1927,7 +1988,8 @@ class WebtoonViewer(
         // Komiho (2027-01-01): 基线测量 —— 退出分镜时的位图账本与进程内存快照。
         logPanelLedgerSnapshot("exit handOff=$handOffEnhanced")
         panels = emptyList()
-        panelProfiles.clear()
+        // Komiho (2027-01-01): P1#6 —— panelProfiles 不在退出时清空，留作下次进分镜的缓存
+        // （失效条件见 startPanelMode 的页列表/裁边键）。
         currentPanelIndex = -1
     }
 

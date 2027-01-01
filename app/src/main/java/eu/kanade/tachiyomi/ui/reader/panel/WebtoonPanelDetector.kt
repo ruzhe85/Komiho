@@ -102,6 +102,12 @@ object WebtoonPanelDetector {
         val leadingWhiteRows: Int,
         val trailingWhiteRows: Int,
         val segments: List<Segment>,
+        /**
+         * Komiho (2027-01-01): 预览图逐行「空白行」标记（与检测同口径，PREVIEW_WIDTH 尺度）。
+         * 用途：缝裁（拼缝白边裁剪）对 HARDWARE 位图读不了像素 —— 旧实现直接返回 false 导致
+         * 超分页缝裁静默失效；改为把整页行按 y×height/bitmapHeight 映射到预览行查询此表。
+         */
+        val blankRows: BooleanArray = BooleanArray(0),
     )
 
     fun profileFromBitmap(pageIndex: Int, bitmap: Bitmap): PageProfile {
@@ -629,7 +635,10 @@ object WebtoonPanelDetector {
         var leading = 0
         while (leading < height && edgeWhiteRows[leading]) leading++
         if (leading >= height) {
-            return PageProfile(pageIndex, height, height, height, emptyList())
+            return PageProfile(
+                pageIndex, height, height, height, emptyList(),
+                whiteRows.copyOf(),
+            )
         }
         var trailing = 0
         while (trailing < height && edgeWhiteRows[height - 1 - trailing]) trailing++
@@ -695,6 +704,7 @@ object WebtoonPanelDetector {
             leadingWhiteRows = leading,
             trailingWhiteRows = trailing,
             segments = segments,
+            blankRows = whiteRows.copyOf(),
         )
     }
 
