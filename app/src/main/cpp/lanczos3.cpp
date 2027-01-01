@@ -213,6 +213,51 @@ inline unsigned char clampByte(int v) {
   return static_cast<unsigned char>(v);
 }
 
+// Komiho (2027-01-01): sRGB ↔ 线性光（IEC 61966-2-1 精确分段曲线）。降采样的加权平均
+// 必须在线性光里做：sRGB 编码值上直接平均黑白网点会把 50% 覆盖率积成 ~128（物理正确
+// ≈188），且平均误差随局部覆盖率变化、与图像内容交调出随内容起伏的低频暗条纹 ——
+// 高斯核加大窗口治不掉的那层"云纹"主体正是这个。
+inline float srgbToLinear(float c) {
+  if (c <= 0.04045f) return c / 12.92f;
+  return std::pow((c + 0.055f) / 1.055f, 2.4f);
+}
+
+inline float linearToSrgb(float l) {
+  if (l <= 0.0031308f) return l * 12.92f;
+  return 1.055f * std::pow(l, 1.0f / 2.4f) - 0.055f;
+}
+
+// 解码 LUT（256 项）+ 编码 LUT（2^16 项：近黑处 1/255 sRGB ≈ 3e-4 线性，表步长需 ~1.5e-5
+// 才不丢暗部层次，256 项不够）。进程内只建一次。
+struct LinearTables {
+  float decode[256];
+  std::vector<unsigned char> encode;
+
+  static const LinearTables &instance() {
+    static const LinearTables tables;
+    return tables;
+  }
+
+  LinearTables() : encode(1 << 16) {
+    for (int v = 0; v < 256; ++v) {
+      decode[v] = srgbToLinear(static_cast<float>(v) / 255.0f);
+    }
+    const float scale = static_cast<float>(encode.size() - 1);
+    for (size_t i = 0; i < encode.size(); ++i) {
+      encode[i] =
+          clampByte(static_cast<int>(linearToSrgb(static_cast<float>(i) / scale) * 255.0f + 0.5f));
+    }
+  }
+};
+
+// 线性均值 [0,1] → 编码 LUT 下标（越界夹回；负值只可能来自理论上的浮点误差）。
+inline int linearEncodeIndex(float l, int encMax) {
+  int idx = static_cast<int>(l * static_cast<float>(encMax) + 0.5f);
+  if (idx < 0) return 0;
+  if (idx > encMax) return encMax;
+  return idx;
+}
+
 // Fast path for the overwhelmingly common manga case: fully opaque RGBA_8888.
 // This removes alphaQ8(), premultiplication and unpremultiplication from every tap.
 // The final division by the precomputed kernel sum preserves the same normalization
@@ -359,8 +404,165 @@ void resizeAlpha(const unsigned char *src, int sw, int sh, unsigned char *dst, i
   });
 }
 
+// Komiho (2027-01-01): Linear-Light 版面积回缩 —— 与 resizeOpaque/resizeAlpha 同构，差异只在
+// 加权平均在线性光里做：每 tap 查解码 LUT 得线性值、f32 累积、按核权重和归一化后查编码 LUT
+// 回 sRGB。两遍之间的中间缓冲仍是 sRGB u8（x 遍结果编码一次、y 遍再解码，多一次 <0.5 LSB
+// 的量化，对 8-bit 输出不可见），内存与 sRGB 路径同量级。alpha 路径沿用既有"直 alpha +
+// alpha 加权"的权重结构，只是 RGB 的累积挪进线性光。
+void resizeOpaqueLinear(const unsigned char *src, int sw, int sh, unsigned char *dst, int dw,
+                        int dh, const ResamplePlan &xPlan, const ResamplePlan &yPlan) {
+  const LinearTables &lt = LinearTables::instance();
+  const int encMax = static_cast<int>(lt.encode.size()) - 1;
+  std::vector<unsigned char> tmp(static_cast<size_t>(dw) * sh * 4);
+
+  parallelRows(sh, [&](int y0, int y1) {
+    for (int y = y0; y < y1; ++y) {
+      const unsigned char *srow = src + static_cast<size_t>(y) * sw * 4;
+      unsigned char *trow = tmp.data() + static_cast<size_t>(y) * dw * 4;
+
+      for (int x = 0; x < dw; ++x) {
+        const int base = x * xPlan.taps;
+        float r = 0.0f, g = 0.0f, b = 0.0f;
+        for (int k = 0; k < xPlan.taps; ++k) {
+          const int16_t w = xPlan.weights[base + k];
+          if (w == 0) continue;
+          const unsigned char *p = srow + static_cast<size_t>(xPlan.indices[base + k]) * 4;
+          const float wf = static_cast<float>(w);
+          r += wf * lt.decode[p[0]];
+          g += wf * lt.decode[p[1]];
+          b += wf * lt.decode[p[2]];
+        }
+        const int32_t denom = xPlan.weightSums[x];
+        unsigned char *t = trow + static_cast<size_t>(x) * 4;
+        if (denom == 0) {
+          t[0] = t[1] = t[2] = t[3] = 0;
+        } else {
+          const float inv = 1.0f / static_cast<float>(denom);
+          t[0] = lt.encode[linearEncodeIndex(r * inv, encMax)];
+          t[1] = lt.encode[linearEncodeIndex(g * inv, encMax)];
+          t[2] = lt.encode[linearEncodeIndex(b * inv, encMax)];
+          t[3] = 255;
+        }
+      }
+    }
+  });
+
+  parallelRows(dh, [&](int y0, int y1) {
+    for (int y = y0; y < y1; ++y) {
+      const int baseY = y * yPlan.taps;
+      unsigned char *drow = dst + static_cast<size_t>(y) * dw * 4;
+
+      for (int x = 0; x < dw; ++x) {
+        float r = 0.0f, g = 0.0f, b = 0.0f;
+        const size_t xOffset = static_cast<size_t>(x) * 4;
+        for (int k = 0; k < yPlan.taps; ++k) {
+          const int16_t w = yPlan.weights[baseY + k];
+          if (w == 0) continue;
+          const int sy = yPlan.indices[baseY + k];
+          const unsigned char *p = tmp.data() +
+              (static_cast<size_t>(sy) * dw * 4) + xOffset;
+          const float wf = static_cast<float>(w);
+          r += wf * lt.decode[p[0]];
+          g += wf * lt.decode[p[1]];
+          b += wf * lt.decode[p[2]];
+        }
+        const int32_t denom = yPlan.weightSums[y];
+        unsigned char *d = drow + xOffset;
+        if (denom == 0) {
+          d[0] = d[1] = d[2] = d[3] = 0;
+        } else {
+          const float inv = 1.0f / static_cast<float>(denom);
+          d[0] = lt.encode[linearEncodeIndex(r * inv, encMax)];
+          d[1] = lt.encode[linearEncodeIndex(g * inv, encMax)];
+          d[2] = lt.encode[linearEncodeIndex(b * inv, encMax)];
+          d[3] = 255;
+        }
+      }
+    }
+  });
+}
+
+void resizeAlphaLinear(const unsigned char *src, int sw, int sh, unsigned char *dst, int dw, int dh,
+                       const ResamplePlan &xPlan, const ResamplePlan &yPlan) {
+  const LinearTables &lt = LinearTables::instance();
+  const int encMax = static_cast<int>(lt.encode.size()) - 1;
+  std::vector<unsigned char> tmp(static_cast<size_t>(dw) * sh * 4);
+
+  parallelRows(sh, [&](int y0, int y1) {
+    for (int y = y0; y < y1; ++y) {
+      const unsigned char *srow = src + static_cast<size_t>(y) * sw * 4;
+      unsigned char *trow = tmp.data() + static_cast<size_t>(y) * dw * 4;
+
+      for (int x = 0; x < dw; ++x) {
+        const int base = x * xPlan.taps;
+        float ar = 0.0f, ag = 0.0f, ab = 0.0f;
+        int32_t aa = 0;
+        for (int k = 0; k < xPlan.taps; ++k) {
+          const int16_t wQ = xPlan.weights[base + k];
+          if (wQ == 0) continue;
+          const unsigned char *p = srow + static_cast<size_t>(xPlan.indices[base + k]) * 4;
+          const int32_t fp = (static_cast<int32_t>(alphaQ8(p[3])) * wQ) >> 8;
+          const float ffp = static_cast<float>(fp);
+          ar += ffp * lt.decode[p[0]];
+          ag += ffp * lt.decode[p[1]];
+          ab += ffp * lt.decode[p[2]];
+          aa += fp;
+        }
+
+        unsigned char *t = trow + static_cast<size_t>(x) * 4;
+        if (aa <= 0) {
+          t[0] = t[1] = t[2] = t[3] = 0;
+        } else {
+          const float inv = 1.0f / static_cast<float>(aa);
+          t[0] = lt.encode[linearEncodeIndex(ar * inv, encMax)];
+          t[1] = lt.encode[linearEncodeIndex(ag * inv, encMax)];
+          t[2] = lt.encode[linearEncodeIndex(ab * inv, encMax)];
+          t[3] = clampByte((aa * 255 + (1 << (KQ - 1))) >> KQ);
+        }
+      }
+    }
+  });
+
+  parallelRows(dh, [&](int y0, int y1) {
+    for (int y = y0; y < y1; ++y) {
+      const int baseY = y * yPlan.taps;
+      unsigned char *drow = dst + static_cast<size_t>(y) * dw * 4;
+
+      for (int x = 0; x < dw; ++x) {
+        float ar = 0.0f, ag = 0.0f, ab = 0.0f;
+        int32_t aa = 0;
+        const size_t xOffset = static_cast<size_t>(x) * 4;
+        for (int k = 0; k < yPlan.taps; ++k) {
+          const int16_t wQ = yPlan.weights[baseY + k];
+          if (wQ == 0) continue;
+          const int sy = yPlan.indices[baseY + k];
+          const unsigned char *p = tmp.data() +
+              (static_cast<size_t>(sy) * dw * 4) + xOffset;
+          const int32_t fp = (static_cast<int32_t>(alphaQ8(p[3])) * wQ) >> 8;
+          const float ffp = static_cast<float>(fp);
+          ar += ffp * lt.decode[p[0]];
+          ag += ffp * lt.decode[p[1]];
+          ab += ffp * lt.decode[p[2]];
+          aa += fp;
+        }
+
+        unsigned char *d = drow + xOffset;
+        if (aa <= 0) {
+          d[0] = d[1] = d[2] = d[3] = 0;
+        } else {
+          const float inv = 1.0f / static_cast<float>(aa);
+          d[0] = lt.encode[linearEncodeIndex(ar * inv, encMax)];
+          d[1] = lt.encode[linearEncodeIndex(ag * inv, encMax)];
+          d[2] = lt.encode[linearEncodeIndex(ab * inv, encMax)];
+          d[3] = clampByte((aa * 255 + (1 << (KQ - 1))) >> KQ);
+        }
+      }
+    }
+  });
+}
+
 void resizeGeneric(const unsigned char *src, int sw, int sh, unsigned char *dst, int dw,
-                   int dh, KernelFn kernel, float radius, bool opaque) {
+                   int dh, KernelFn kernel, float radius, bool opaque, bool linear) {
   // Kernel generation remains outside the pixel loops. The important additional
   // optimization here is that all per-destination coordinate math, clamping and
   // LUT interpolation are also moved into these two plans.
@@ -369,9 +571,17 @@ void resizeGeneric(const unsigned char *src, int sw, int sh, unsigned char *dst,
   const ResamplePlan yPlan(sh, dh, radius, lut);
 
   if (opaque) {
-    resizeOpaque(src, sw, sh, dst, dw, dh, xPlan, yPlan);
+    if (linear) {
+      resizeOpaqueLinear(src, sw, sh, dst, dw, dh, xPlan, yPlan);
+    } else {
+      resizeOpaque(src, sw, sh, dst, dw, dh, xPlan, yPlan);
+    }
   } else {
-    resizeAlpha(src, sw, sh, dst, dw, dh, xPlan, yPlan);
+    if (linear) {
+      resizeAlphaLinear(src, sw, sh, dst, dw, dh, xPlan, yPlan);
+    } else {
+      resizeAlpha(src, sw, sh, dst, dw, dh, xPlan, yPlan);
+    }
   }
 }
 
@@ -391,32 +601,35 @@ void resizeWithKernel(const unsigned char *src, int sw, int sh, unsigned char *d
   switch (kernel) {
     case 1: {
       const bool opaque = isFullyOpaque(src, sw, sh);
-      resizeGeneric(src, sw, sh, dst, dw, dh, catmullRomKernel, 2, opaque);
+      resizeGeneric(src, sw, sh, dst, dw, dh, catmullRomKernel, 2, opaque, false);
       break;
     }
     // Komiho: Mitchell-Netravali (kernel id 3) — GPU/AI 路线的降采样用。
     case 3: {
       const bool opaque = isFullyOpaque(src, sw, sh);
-      resizeGeneric(src, sw, sh, dst, dw, dh, mitchellKernel, 2.0f, opaque);
+      resizeGeneric(src, sw, sh, dst, dw, dh, mitchellKernel, 2.0f, opaque, false);
       break;
     }
     // Komiho: 面积平均（kernel id 4）— 已被高斯核（id 5）取代，保留备用。
     case 4: {
       const bool opaque = isFullyOpaque(src, sw, sh);
-      resizeGeneric(src, sw, sh, dst, dw, dh, areaKernel, 0.5f + AREA_KERNEL_EDGE, opaque);
+      resizeGeneric(src, sw, sh, dst, dw, dh, areaKernel, 0.5f + AREA_KERNEL_EDGE, opaque, false);
       break;
     }
     // Komiho: 高斯核（kernel id 5）— AI 2x 回缩的主用核。σ = kparam（0.5×强度档），
     // 支撑窗 3σ：缩比 r 下实际积分窗 ≈ 3σ/r 源像素，强度 1.0 时 ~4.6px、1.5 时 ~7px、
     // 2.0 时 ~9px —— 覆盖网点晶格周期才能积成均匀灰（box 的 ~1.5px 只会留云纹）。
     // 高斯滚降平滑，无振铃；线稿边缘由 AI 2x 预先锐化，适度模糊可接受。
+    // Komiho (2027-01-01): 平均改在线性光里做（linear=true）——伽马空间平均把 50% 覆盖率
+    // 网点积成 ~128（物理正确 ≈188），且误差随内容交调出低频暗条纹；线性光下平均是严格
+    // 线性算子，灰值物理正确且不产生交调（参见 LinearTables 处注释）。
     case 5: {
       const float sigma = std::max(0.1f, kparam);
       const bool opaque = isFullyOpaque(src, sw, sh);
       resizeGeneric(
           src, sw, sh, dst, dw, dh,
           [sigma](float x) { return std::exp(-(x * x) / (2.0f * sigma * sigma)); },
-          3.0f * sigma, opaque);
+          3.0f * sigma, opaque, true);
       break;
     }
     // MihonSY: Spline36 (kernel id 2) disabled — spline36Kernel is commented out above.
@@ -427,7 +640,8 @@ void resizeWithKernel(const unsigned char *src, int sw, int sh, unsigned char *d
     // }
     default: {
       const bool opaque = isFullyOpaque(src, sw, sh);
-      resizeGeneric(src, sw, sh, dst, dw, dh, lanczosKernel, static_cast<float>(LANCZOS_A), opaque);
+      resizeGeneric(src, sw, sh, dst, dw, dh, lanczosKernel, static_cast<float>(LANCZOS_A), opaque,
+                    false);
       break;
     }
   }
