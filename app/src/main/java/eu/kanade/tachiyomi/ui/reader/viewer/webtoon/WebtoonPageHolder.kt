@@ -410,6 +410,37 @@ class WebtoonPageHolder(
 
         progressIndicator.setProgress(0)
 
+        // Komiho (2027-01-02): 分镜退出时交接的块列表：直接分块显示，不再重复解码/增强。
+        viewer.takePanelHandoffStrip(currentPage)?.let { strip ->
+            displayedEnhancedOverride = true
+            withUIContext {
+                frame.pageIndex = currentPage.index
+                frame.pageBackground = null
+                frame.setChunks(strip)
+                frame.setKnownEnhanceStatus(viewer.panelEnhanceStatusForPage(currentPage.index))
+                val viewWidth = frame.width.takeIf { it > 0 }
+                    ?: frame.context.resources.displayMetrics.widthPixels
+                val height = frame.chunkDisplayHeight(viewWidth)
+                frame.layoutParams?.let { lp ->
+                    if (height > 0 && lp.height != height) {
+                        lp.height = height
+                        frame.requestLayout()
+                    }
+                }
+                removeErrorLayout()
+                frame.onImageLoaded()
+            }
+            renderedPage = currentPage
+            renderedEnhancementMode = enhancementMode
+            renderedEnhancementKey = enhancementKey
+            eu.kanade.tachiyomi.diagnostic.DiagLog.d(
+                KOMIHA_WEBTOON_TAG,
+                "render page=${currentPage.index} source=panel-strip " +
+                    "id=${System.identityHashCode(this)}",
+            )
+            return
+        }
+
         // 分镜退出时交接的整页增强位图：直接显示，不再重复解码/增强。
         viewer.takePanelHandoffBitmap(currentPage)?.takeIf { !it.bitmap.isRecycled }?.let { handoff ->
             val bitmap = handoff.bitmap

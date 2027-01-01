@@ -29,6 +29,8 @@ import coil3.request.SuccessResult
 import coil3.request.crossfade
 import coil3.size.Precision
 import eu.kanade.domain.ui.UiPreferences
+import eu.kanade.tachiyomi.data.coil.ChunkStripSlot
+import eu.kanade.tachiyomi.data.coil.chunkStripSlot
 import eu.kanade.tachiyomi.data.coil.cropBorders
 import eu.kanade.tachiyomi.data.coil.cropBordersAggressive
 import eu.kanade.tachiyomi.data.coil.customDecoder
@@ -158,6 +160,9 @@ class WebtoonViewer(
     private var panelEnhanceJob: Job? = null
     private var panelEnhanceSignal: Channel<Unit>? = null
     private val panelHandoffBitmaps = HashMap<ReaderPage, Bitmap>()
+    /** Komiho (2027-01-02): 分镜产出的块列表退出时交接给 holder（同 bitmap handoff 语义）。 */
+    private val panelHandoffStrips =
+        HashMap<ReaderPage, eu.kanade.tachiyomi.util.MihonSyEnhancer.StripChunks>()
     /** Komiho (2027-01-01): handoff 位图是否「真增强过」的真值集合（P0#2，替代按偏好猜）。 */
     private val panelHandoffEnhancedPages = HashSet<ReaderPage>()
     /** 仍由 holder 持有的位图：共享给分镜显示，但回收时不能由分镜侧释放。 */
@@ -1398,11 +1403,12 @@ class WebtoonViewer(
     }
 
     /**
-     * 分镜专用整页增强解码：与 holder 走同一条 Coil 增强链，
-     * 但不依赖 RecyclerView 的 holder 生命周期，也不会因切格被取消。
+     * 分镜专用增强解码：与 holder 走同一条 Coil 增强链（同样带 chunkStripSlot），
+     * 超长页产出块列表（不拼合 36MP 整页），普通页产出整页增强图。
      */
     private data class PanelEnhancedDecode(
-        val bitmap: Bitmap,
+        val bitmap: Bitmap?,
+        val chunks: eu.kanade.tachiyomi.util.MihonSyEnhancer.StripChunks?,
         val enhanced: Boolean,
         val skipped: Boolean,
         val aborted: Boolean,
@@ -1423,6 +1429,9 @@ class WebtoonViewer(
         }.getOrNull() ?: return null
         if (!isStandardImageStream(source)) return null
         val height = panelPageDisplayHeightPx(pageIndex, pageWidth, profiles)
+        // Komiho (2027-01-02): 分镜解码同样走分块槽 —— 超长页直接产出块列表，
+        // 避免非分块路径的 36MP 收口与 2121x16971（144MB）整页拼合。
+        val chunkSlot = ChunkStripSlot()
         val request = ImageRequest.Builder(activity)
             .data(source)
             .memoryCachePolicy(CachePolicy.DISABLED)
@@ -1433,6 +1442,8 @@ class WebtoonViewer(
             .pageIndex(pageIndex)
             // Komiho (2027-01-01): 诊断标记 —— 日志 from=panel#N，与 holder 来源区分开。
             .panelDecode(true)
+            // 与 holder 同口径：原始尺寸显示模式不分块（退出交接给 holder 时显示模式一致）。
+            .chunkStripSlot(if (config.originalSize) null else chunkSlot)
             .size(pageWidth, height)
             .precision(Precision.INEXACT)
             .cropBorders(cropBorders)
@@ -1440,13 +1451,19 @@ class WebtoonViewer(
             .crossfade(false)
             .build()
         val result = runCatching { activity.imageLoader.execute(request) }.getOrNull()
-        val bitmap = ((result as? SuccessResult)?.image as? BitmapImage)?.bitmap
-            ?.takeIf { !it.isRecycled } ?: return null
+        val chunks = chunkSlot.chunks?.takeIf { it.chunks.isNotEmpty() }
+        chunkSlot.chunks = null
+        val bitmap = if (chunks == null) {
+            ((result as? SuccessResult)?.image as? BitmapImage)?.bitmap
+                ?.takeIf { !it.isRecycled } ?: return null
+        } else {
+            null
+        }
         val skipped = EnhanceTimings.takeSkipped(pageIndex)
         val timing = EnhanceTimings.take(pageIndex)
         val aborted = !skipped && timing == null &&
             (EnhanceTimings.hasInterrupted(pageIndex) || Waifu2x.wasAborted(pageIndex))
-        return PanelEnhancedDecode(bitmap, enhanced, skipped, aborted)
+        return PanelEnhancedDecode(bitmap, chunks, enhanced, skipped, aborted)
     }
 
     private fun panelEnhanceStatusEnabled(): Boolean =
@@ -1634,7 +1651,30 @@ class WebtoonViewer(
         val decoded = withIOContext {
             decodePanelEnhancedPage(page, pageIndex, cropBorders, cropAggressive, profiles, pageWidth)
         } ?: return
-        val bitmap = decoded.bitmap
+        if (decoded.chunks != null) {
+            // Komiho (2027-01-02): 超长页分镜补算产出的是块列表（走分块槽，无整页拼合）。
+            val stillNeeded = synchronized(panelBitmapLock) {
+                panelBitmapCacheOpen && pageIndex in panelWantedPages
+            }
+            if (stillNeeded) {
+                var storedStrip: eu.kanade.tachiyomi.util.MihonSyEnhancer.StripChunks? = null
+                synchronized(panelBitmapLock) {
+                    if (panelBitmapCacheOpen) {
+                        if (panelChunkCache.size > 16) panelChunkCache.clear()
+                        panelChunkCache[pageIndex] = decoded.chunks
+                        storedStrip = decoded.chunks
+                    }
+                }
+                if (storedStrip != null) {
+                    if (panelEnhanceStatusEnabled()) {
+                        panelEnhanceStatusByPage[pageIndex] = panelEnhanceStatusText(decoded)
+                    }
+                    refreshCurrentPanelAfterEnhance(pageIndex)
+                }
+            }
+            return
+        }
+        val bitmap = decoded.bitmap ?: return
         var stored: Bitmap? = null
         try {
             currentCoroutineContext().ensureActive()
@@ -1996,6 +2036,17 @@ class WebtoonViewer(
             }
             panelHandoffBitmaps.clear()
             panelHandoffEnhancedPages.clear()
+            // Komiho (2027-01-02): 退出时交接的块列表同样可复用（按当前页列表映射位置）。
+            val reusableStrips = ArrayList<Pair<Int, eu.kanade.tachiyomi.util.MihonSyEnhancer.StripChunks>>()
+            for ((page, strip) in panelHandoffStrips) {
+                val pageIndex = panelPages.indexOf(page)
+                if (pageIndex >= 0) reusableStrips += pageIndex to strip
+            }
+            panelHandoffStrips.clear()
+            for ((pageIndex, strip) in reusableStrips) {
+                if (panelChunkCache.size > 16) panelChunkCache.clear()
+                panelChunkCache[pageIndex] = strip
+            }
             old += panelRawCache.values
             old += panelEnhancedCache.values
             panelRawCache.clear()
@@ -2021,9 +2072,16 @@ class WebtoonViewer(
         cancelPanelEnhanceWorker()
         // (pageIndex, bitmap, enhanced) —— Komiho (2027-01-01): 交接带上真值（P0#2）。
         val transfer = ArrayList<Triple<Int, Bitmap, Boolean>>()
+        // Komiho (2027-01-02): 块列表交接 —— 分镜补算出的块不带整页图，单独按页交接给 holder。
+        val transferStrips = ArrayList<Pair<Int, eu.kanade.tachiyomi.util.MihonSyEnhancer.StripChunks>>()
         val old = ArrayList<Bitmap>()
         synchronized(panelBitmapLock) {
             panelBitmapCacheOpen = false
+            if (handOffEnhanced) {
+                for ((pageIndex, strip) in panelChunkCache) {
+                    transferStrips += pageIndex to strip
+                }
+            }
             panelChunkCache.clear()
             panelPendingPages.clear()
             panelWantedPages.clear()
@@ -2072,7 +2130,14 @@ class WebtoonViewer(
                 val stale = panelHandoffBitmaps.values.toList()
                 panelHandoffBitmaps.clear()
                 panelHandoffEnhancedPages.clear()
+                panelHandoffStrips.clear()
                 stale.forEach { releasePanelBitmap(it) }
+            }
+            if (handOffEnhanced) {
+                for ((pageIndex, strip) in transferStrips) {
+                    val page = panelPages.getOrNull(pageIndex) ?: continue
+                    panelHandoffStrips[page] = strip
+                }
             }
             holderSharedBitmaps.clear()
         }
@@ -2097,6 +2162,10 @@ class WebtoonViewer(
         val bitmap = panelHandoffBitmaps.remove(page) ?: return null
         return bitmap.takeIf { !it.isRecycled }?.let { PanelHandoffBitmap(it, enhanced) }
     }
+
+    /** Komiho (2027-01-02): 取走分镜交接的块列表（holder 退出分镜后直接分块显示，不再跑 NPU）。 */
+    fun takePanelHandoffStrip(page: ReaderPage): eu.kanade.tachiyomi.util.MihonSyEnhancer.StripChunks? =
+        panelHandoffStrips.remove(page)
 
     private fun pauseHoldersForPanelMode() {
         // Komiho (2027-01-01): 收编范围从「挂载子 view」扩到 adapter 登记的全部已绑定 holder
@@ -2195,7 +2264,8 @@ class WebtoonViewer(
             val child = recycler.getChildAt(i) ?: continue
             val holder = recycler.getChildViewHolder(child) as? WebtoonPageHolder ?: continue
             val page = holder.boundPage()
-            val hasHandoff = page != null && panelHandoffBitmaps.containsKey(page)
+            val hasHandoff = page != null &&
+                (panelHandoffBitmaps.containsKey(page) || panelHandoffStrips.containsKey(page))
             holder.refreshAfterPanelMode(force = hasHandoff)
         }
     }
