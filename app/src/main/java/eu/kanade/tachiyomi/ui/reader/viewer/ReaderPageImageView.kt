@@ -105,6 +105,16 @@ open class ReaderPageImageView @JvmOverloads constructor(
     val isChunkDisplay: Boolean
         get() = chunkedStrip != null
 
+    /**
+     * Komiho (2027-01-02): holder 是否仍持有终态画面（chunk 显示，或已增强且未回收的位图）。
+     * 退出分镜时据此决定无需重发 Coil 解码/增强（通用路径，与分块无关）。
+     */
+    fun hasFinalDisplayedContent(): Boolean {
+        if (chunkedStrip != null) return true
+        val b = currentDisplayedBitmap
+        return b != null && !b.isRecycled && currentImageEnhanced
+    }
+
     /** P3：分镜直接消费的块列表（chunk 模式下非空；不拼合整页、不跑 NPU）。 */
     val panelStrip: StripChunks?
         get() = chunkedStrip
@@ -154,6 +164,12 @@ open class ReaderPageImageView @JvmOverloads constructor(
         disposable.dispose()
         return true
     }
+
+    /**
+     * Komiho (2027-01-02): 当前是否还有在途 Coil 解码/增强。分镜模式收编 holder 时据此等待
+     * 在途结果落地（不取消、不重跑 NPU）。
+     */
+    fun hasPendingCoilRequest(): Boolean = coilRequestDisposable != null
     private val panelSelectionOverlay = PanelSelectionOverlayView(context)
     private val panelCardOverlay = PanelCardOverlayView(context)
 

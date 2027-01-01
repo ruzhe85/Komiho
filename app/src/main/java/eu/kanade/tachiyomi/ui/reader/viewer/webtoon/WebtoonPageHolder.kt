@@ -98,12 +98,12 @@ class WebtoonPageHolder(
 
     private var panelNeedsRefresh = false
 
-    /** 进入分镜模式：取消 holder 正在进行的解码/增强请求，避免和分镜抢占 NPU。 */
-    fun suspendForPanelMode() {
-        if (frame.cancelPendingCoilRequest()) {
-            panelNeedsRefresh = true
-        }
-    }
+    /**
+     * Komiho (2027-01-02): holder 当前是否有在途 Coil 解码/增强。
+     * 进入分镜不再取消在途请求（取消会让分镜对同一页重跑一遍 NPU）：未落成的页由分镜等待
+     * holder 解码完成回调收编（见 WebtoonViewer.onHolderDecodeCompletedDuringPanel）。
+     */
+    fun isDecodePending(): Boolean = frame.hasPendingCoilRequest()
 
     fun boundPage(): ReaderPage? = page
 
@@ -113,6 +113,10 @@ class WebtoonPageHolder(
         panelNeedsRefresh = false
         if (!shouldRefresh) return
         if (page == null) return
+        // Komiho (2027-01-02): 通用修复 —— 「进分镜取消过在途请求 / 有 handoff」不等于画面丢了。
+        // holder 仍持有终态画面时不重渲染：既避免重发 Coil（普通页重新增强、分块页重 5 段推理），
+        // 也避免 setImage 改页高造成退出分镜位置漂移。仅当画面确实为空/被回收/曾为原图才重建。
+        if (frame.hasFinalDisplayedContent()) return
         loadJob?.cancel()
         renderedPage = null
         renderedEnhancementMode = -1
@@ -212,9 +216,13 @@ class WebtoonPageHolder(
         // 后重绑可直接命中（免 Coil 重解码 + 重增强）。失败/未增强不写。
         frame.onDecodeCompleted = { enhanced, aborted ->
             val p = page
-            // Komiho (2027-01-02): chunk 页不进 ebc —— 整页拼合位图超单张准入（P4 改分块键）。
-            // displayedBitmap() 在 chunk 模式会惰性拼合整图，必须先挡掉再取。
-            if (p != null && enhanced && !aborted && renderedPage === p && !frame.isChunkDisplay) {
+            if (p != null && viewer.isPanelModeActive) {
+                // Komiho (2027-01-02): 分镜期间 holder 的在途解码落地 —— 交给分镜收编进缓存
+                // （分镜自身不跑 NPU）；不写 ebc，避免与分镜缓存共享同一张位图产生双重回收。
+                viewer.onHolderDecodeCompletedDuringPanel(p, this)
+            } else if (p != null && enhanced && !aborted && renderedPage === p && !frame.isChunkDisplay) {
+                // Komiho (2027-01-01): P1#4 —— Coil 解码成功且为终态图时写进增强缓存，滚出 view cache
+                // 后重绑可直接命中（免 Coil 重解码 + 重增强）。失败/未增强不写。
                 val bmp = frame.displayedBitmap()
                 if (bmp != null && !bmp.isRecycled) {
                     val bucket = viewBucket()
