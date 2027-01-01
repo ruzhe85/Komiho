@@ -312,8 +312,32 @@ class TachiyomiImageDecoder(private val resources: ImageSource, private val opti
                                 pageIndex = options.pageIndex,
                             )
                             if (chunks != null && chunks.chunks.isNotEmpty()) {
-                                chunkSlot.chunks = chunks
-                                enhanced = chunks.chunks.first()
+                                // Komiho (2027-01-02): 块位图转 HARDWARE —— 软件位图首次上屏时
+                                // HWUI 才把它上传成 GPU 纹理（约 42MB/块），滚动进块交界/页交界
+                                // 正好触发上传 → 卡顿丢帧；且多页多块会把纹理缓存挤爆反复重传。
+                                // 在解码线程一次性转 HARDWARE 并回收软件原图：上屏只剩纹理贴图，
+                                // 像素也不占 Dalvik 堆。copy 失败则保留软件块（行为仍正确）。
+                                val hwList = ArrayList<Bitmap>(chunks.chunks.size)
+                                for (c in chunks.chunks) {
+                                    val hw = try {
+                                        c.copy(Bitmap.Config.HARDWARE, false)
+                                    } catch (t: Throwable) {
+                                        null
+                                    }
+                                    if (hw != null) {
+                                        c.recycle()
+                                        hwList += hw
+                                    } else {
+                                        hwList += c
+                                    }
+                                }
+                                val finalChunks = MihonSyEnhancer.StripChunks(
+                                    hwList,
+                                    chunks.chunkRows2x,
+                                    chunks.totalRows2x,
+                                )
+                                chunkSlot.chunks = finalChunks
+                                enhanced = finalChunks.chunks.first()
                                 chunked = true
                                 enhanceOk = true
                             }

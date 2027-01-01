@@ -89,6 +89,10 @@ class ChunkedPageView @JvmOverloads constructor(
         var top2x = 0
         for ((i, chunk) in chunks.withIndex()) {
             if (chunk.isRecycled) continue
+            // HARDWARE 块只能画在硬件加速画布上；软件画布下跳过（正常阅读路径不会发生）。
+            if (chunk.config == android.graphics.Bitmap.Config.HARDWARE && !canvas.isHardwareAccelerated) {
+                continue
+            }
             val rows2x = chunkRows2x.getOrElse(i) { chunk.height }
             val chunkTopV = top2x * scale
             val chunkBottomV = (top2x + rows2x) * scale
