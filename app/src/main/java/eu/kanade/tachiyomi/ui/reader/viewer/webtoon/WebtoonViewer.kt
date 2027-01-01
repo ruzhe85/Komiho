@@ -1153,10 +1153,12 @@ class WebtoonViewer(
         bitmaps: Map<Int, Bitmap?>,
     ): List<WebtoonPanelRenderSlice> {
         val result = ArrayList<WebtoonPanelRenderSlice>()
+        var renderedSlices = 0
         val lastIndex = panel.slices.lastIndex
         for ((index, slice) in panel.slices.withIndex()) {
-            // Komiho (2027-01-02): P3 —— chunk 页直接从块裁剪出 owned 小切片（坐标 = 整页 2x
-            // 空间 (chunkWidth, totalRows2x)），零 NPU、零整页拼合；overlay/缓存层零改动。
+            // Komiho (2027-01-02): P3 —— 块页直接引用 HARDWARE 块本身作为渲染切片（不拷贝、
+            // 不拼合、零额外位图分配）：整页高的超大切片在 2x 宽度下会生成上百 MB 的 ARGB 位图，
+            // 硬件画布直接拒绝绘制（Canvas: trying to draw too large bitmap），且拷贝本身也卡顿。
             val chunkStrip = panelChunkCache[slice.pageIndex]
             if (chunkStrip != null) {
                 val chunks = chunkStrip.chunks
@@ -1197,58 +1199,32 @@ class WebtoonViewer(
                             }
                         }
                     }
-                    val outW = r - l
-                    val outH = b - t
-                    val out = try {
-                        android.graphics.Bitmap.createBitmap(outW, outH, android.graphics.Bitmap.Config.ARGB_8888)
-                    } catch (err: Throwable) {
-                        null
-                    }
-                    if (out != null) {
-                        val cv = android.graphics.Canvas(out)
-                        val pt = android.graphics.Paint().apply {
-                            isFilterBitmap = false; isAntiAlias = false; isDither = false
+                    // 按块拆成相邻渲染切片：overlay 逐片按 srcRect 宽度缩放并纵向累加，等价于
+                    // 一条连续的分镜切片，但每片都直接引用 46MB 级的 HARDWARE 块，零拷贝。
+                    var emitted = false
+                    var cTop = 0
+                    for (ci in chunks.indices) {
+                        val c = chunks[ci]
+                        val cr = rows2x.getOrElse(ci) { c.height }
+                        val cEnd = cTop + cr
+                        val segS = maxOf(t, cTop)
+                        val segE = minOf(b, cEnd)
+                        if (segE > segS && !c.isRecycled) {
+                            result += WebtoonPanelRenderSlice(
+                                bitmap = c,
+                                src = android.graphics.RectF(
+                                    l.toFloat(),
+                                    (segS - cTop).toFloat(),
+                                    r.toFloat(),
+                                    (segE - cTop).toFloat(),
+                                ),
+                                owned = false,
+                            )
+                            emitted = true
                         }
-                        var cTop = 0
-                        for (ci in chunks.indices) {
-                            val c = chunks[ci]
-                            val cr = rows2x.getOrElse(ci) { c.height }
-                            val cEnd = cTop + cr
-                            val segS = maxOf(t, cTop)
-                            val segE = minOf(b, cEnd)
-                            if (segE > segS && !c.isRecycled) {
-                                // Komiho (2027-01-02): 块是 HARDWARE 位图，软件 Canvas（切片是
-                                // ARGB_8888 软件位图）不能直接画硬件位图 —— 先拷贝一份软件副本
-                                // 再画，画完立即回收（仅切片覆盖到的块会拷）。
-                                var srcBmp: android.graphics.Bitmap? = c
-                                if (c.config == android.graphics.Bitmap.Config.HARDWARE) {
-                                    srcBmp = try {
-                                        c.copy(android.graphics.Bitmap.Config.ARGB_8888, false)
-                                    } catch (err: Throwable) {
-                                        null
-                                    }
-                                }
-                                if (srcBmp != null && !srcBmp.isRecycled) {
-                                    try {
-                                        cv.drawBitmap(
-                                            srcBmp,
-                                            android.graphics.Rect(l, segS - cTop, r, segE - cTop),
-                                            android.graphics.Rect(0, segS - t, outW, segE - t),
-                                            pt,
-                                        )
-                                    } finally {
-                                        if (srcBmp !== c) runCatching { srcBmp.recycle() }
-                                    }
-                                }
-                            }
-                            cTop = cEnd
-                        }
-                        result += WebtoonPanelRenderSlice(
-                            bitmap = out,
-                            src = android.graphics.RectF(0f, 0f, outW.toFloat(), outH.toFloat()),
-                            owned = true,
-                        )
+                        cTop = cEnd
                     }
+                    if (emitted) renderedSlices++
                 }
                 continue
             }
@@ -1297,10 +1273,11 @@ class WebtoonViewer(
                     src = src,
                     owned = false,
                 )
+                renderedSlices++
             }
         }
         // 跨页分镜必须所有切片齐全才能显示，缺页时宁可等齐也不要只显示其中一页的残片。
-        if (result.size != panel.slices.size) return emptyList()
+        if (renderedSlices != panel.slices.size) return emptyList()
         return result
     }
 
