@@ -188,7 +188,15 @@ class WebtoonViewer(
 
     /** Komiho (2027-01-02): P4 —— holder 正常解码/增强结果落地后触发一次常驻结果预算核对。 */
     fun onHolderResultReady() {
-        if (!panelModeActive) enforceResultBudget()
+        if (panelModeActive) return
+        // Komiho (2027-01-02): post 到下一帧，避免在 holder 的 Coil onSuccess 回调栈内同步收缩/清
+        // view cache 而把刚回调的这个 holder 回收掉（会丢失刚产出的分块结果并重算）。
+        recycler.post {
+            if (!panelModeActive) {
+                if (chunkShrinkPending) requestChunkViewCacheShrink()
+                enforceResultBudget()
+            }
+        }
     }
 
     /** Komiho (2027-01-01): P1#7 —— 停稳补算的延迟重排句柄（连点窗口内重试）。 */
@@ -378,11 +386,41 @@ class WebtoonViewer(
     private fun hasChunkPageHolders(): Boolean =
         adapter.pageHoldersSnapshot().any { it.isChunkDisplay() }
 
-    /** 分块页显示后立刻收缩 view cache（只收缩不扩张，扩张由滚动/预算恢复路径按目标档处理）。 */
-    fun shrinkViewCacheForChunkPages() {
-        if (viewCacheSize > CHUNK_VIEW_CACHE_SIZE) {
-            applyViewCacheSize(CHUNK_VIEW_CACHE_SIZE)
+    /**
+     * Komiho (2027-01-02): P4 调整二期（日志 133709）—— view cache 只在滚动停稳/分镜退出后收缩，
+     * 且绝不在有离屏 in-flight 解码时收缩。此前在首张分块页 onImageLoaded 里立刻 8→2，把仍在下调
+     * 的预取 holder（page10）从 detached cache 回收 → Coil 请求取消但 native 推理继续跑完 5.5s →
+     * 分镜找不到 holder 又重算 1.5s。与 121022 同属「收缩取消在途解码」一类问题，统一收口到这里。
+     */
+    private var chunkShrinkPending = false
+
+    private val chunkShrinkRunnable = Runnable { requestChunkViewCacheShrink() }
+
+    private fun scheduleChunkViewCacheShrinkIfNeeded() {
+        if (panelModeActive) return
+        // 手指拖动中不收缩（抬起后由 IDLE 回调接续）；也过滤首次 layout 的 (0,0) dispatch。
+        if (recycler.scrollState == RecyclerView.SCROLL_STATE_DRAGGING) return
+        if (viewCacheSize <= CHUNK_VIEW_CACHE_SIZE && !chunkShrinkPending) return
+        recycler.removeCallbacks(chunkShrinkRunnable)
+        recycler.postDelayed(chunkShrinkRunnable, CHUNK_VIEW_CACHE_SETTLE_DELAY_MS)
+    }
+
+    private fun requestChunkViewCacheShrink() {
+        if (panelModeActive) return
+        val target = desiredViewCacheSize()
+        if (viewCacheSize <= target) {
+            chunkShrinkPending = false
+            return
         }
+        if (hasDetachedPendingDecode()) {
+            // 等这批解码落地后再收缩（onHolderResultReady / 下次滚动会重试），兜底轮询防回调缺失。
+            chunkShrinkPending = true
+            recycler.removeCallbacks(chunkShrinkRunnable)
+            recycler.postDelayed(chunkShrinkRunnable, CHUNK_VIEW_CACHE_RETRY_DELAY_MS)
+            return
+        }
+        chunkShrinkPending = false
+        applyViewCacheSize(target)
     }
 
     private fun applyViewCacheSize(size: Int) {
@@ -443,14 +481,20 @@ class WebtoonViewer(
                         scheduleSettleReEnhance()
                         if (!panelModeActive) {
                             // 延后到本次回调/Layout 结束再裁剪 view cache，避免在 RecyclerView 回调内
-                            // 同步 setItemViewCacheSize 触发重入。
-                            recycler.post { if (!panelModeActive) enforceResultBudget() }
+                            // 同步 setItemViewCacheSize 触发重入；分块收缩同样走带在途解码守卫的入口。
+                            recycler.post {
+                                if (!panelModeActive) {
+                                    requestChunkViewCacheShrink()
+                                    enforceResultBudget()
+                                }
+                            }
                         }
                     }
                 }
 
                 override fun onScrolled(recyclerView: RecyclerView, dx: Int, dy: Int) {
                     onScrolled()
+                    if (dx != 0 || dy != 0) scheduleChunkViewCacheShrinkIfNeeded()
 
                     if ((dy > threshold || dy < -threshold) && activity.viewModel.state.value.menuVisible) {
                         activity.hideMenu()
@@ -632,6 +676,7 @@ class WebtoonViewer(
      */
     override fun destroy() {
         scrollAnimator?.cancel()
+        recycler.removeCallbacks(chunkShrinkRunnable)
         stopPanelMode()
         super.destroy()
         scope.cancel()
@@ -2875,7 +2920,12 @@ class WebtoonViewer(
                         // Komiho (2027-01-02): P4 —— 退出后延迟核对预算：先让 holder 协程消费掉
                         // 需要的 handoff（立即 enforce 可能抢在异步 setImage 前把 handoff 删掉，
                         // 导致退出瞬间被 defer 的页重跑 NPU）。
-                        recycler.postDelayed({ if (!panelModeActive) enforceResultBudget() }, 500L)
+                        recycler.postDelayed({
+                            if (!panelModeActive) {
+                                requestChunkViewCacheShrink()
+                                enforceResultBudget()
+                            }
+                        }, 500L)
                         applyAnchor()
                         // Komiho (2027-01-02): holder 的重新渲染是协程异步落地改页高的 ——
                         // 原实现只在下一帧校正一次，异步 setImage 之后页高再变就永远不纠了。
@@ -2899,7 +2949,12 @@ class WebtoonViewer(
         } else {
             recycler.post {
                 refreshVisibleHoldersAfterPanelMode()
-                recycler.postDelayed({ if (!panelModeActive) enforceResultBudget() }, 500L)
+                recycler.postDelayed({
+                    if (!panelModeActive) {
+                        requestChunkViewCacheShrink()
+                        enforceResultBudget()
+                    }
+                }, 500L)
             }
         }
     }
@@ -3536,6 +3591,12 @@ private val RECYCLER_VIEW_CACHE_SIZE = if (Build.VERSION.SDK_INT >= Build.VERSIO
 // Komiho (2027-01-02): P4 调整（日志 123754）—— 分块页整页约 230.9MB，覆回退只需相邻页；
 // 8 个离屏 holder 会被分块页囤到 ~1.85GB 而顶穿 1.5GB 预算。分块页统一压到 2。
 private const val CHUNK_VIEW_CACHE_SIZE = 2
+
+// 滚动/手势停下后延迟这么久再收缩分块页 view cache，等布局与预取解码先落定。
+private const val CHUNK_VIEW_CACHE_SETTLE_DELAY_MS = 250L
+
+// 有离屏在途解码时延后重试收缩的轮询间隔（通常由 onHolderResultReady 提前触发）。
+private const val CHUNK_VIEW_CACHE_RETRY_DELAY_MS = 500L
 
 // MihonSY: bottom peek margin (dp) left un-scrolled for the "full screen" tap-scroll
 // preset, mirroring ComicScreen's set_menu_pagekey_offset default (23dp). A sliver of

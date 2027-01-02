@@ -182,8 +182,6 @@ class WebtoonPageHolder(
         refreshLayoutParams()
 
         frame.onImageLoaded = {
-            // Komiho (2027-01-02): P4 —— 分块页出现即把 view cache 压到分块专用档（8→2）。
-            if (frame.isChunkDisplay) viewer.shrinkViewCacheForChunkPages()
             onImageDecoded()
             run {
                 val lp = frame.layoutParams as? android.view.ViewGroup.MarginLayoutParams
