@@ -2074,6 +2074,14 @@ internal const val PANEL_RAW_CACHE_LIMIT = 3
 /** Komiho (2027-01-01): 进门收编上限（挂载优先），防 detached holder 位图把进场峰值拉爆。 */
 internal const val PANEL_ADOPT_MAX_PAGES = 8
 
+/**
+ * Komiho (2027-01-02): 退出分镜 handoff 上限（块列表 / 整页位图各按此限）。日志 163002 ——
+ * 原先与进门收编共用 8：反复进出分镜时 handoff 会跨会话累积到 7~8 页（1.6~1.85GB），叠上
+ * view cache 5 页与新解码页把 retained 顶到 2.5GB。4 页 ≈0.92GB 足够覆盖退出瞬间当前格±
+ * 邻格复用，超出页回翻时最多补算一次；进门收编仍用 8（那是 holder 已有位图，复用零解码）。
+ */
+internal const val PANEL_HANDOFF_MAX_PAGES = 4
+
 /** Komiho (2027-01-01): 停稳补算在连点窗口内的重排间隔（ms，与 Pager 停稳补算同量级）。 */
 private const val SETTLE_REENHANCE_DELAY_MS = 150L
 /** 分镜模式向后预取超分的页数。 */

@@ -22,7 +22,7 @@ import tachiyomi.core.common.util.lang.withIOContext
 
 /** 统一入口：限制 handoff 块列表上限，避免退出后把大量 200MB 级块列表长期挂在 map 里。 */
 internal fun WebtoonViewer.putPanelHandoffStrip(page: ReaderPage, strip: MihonSyEnhancer.StripChunks) {
-    if (!panelHandoffStrips.containsKey(page) && panelHandoffStrips.size >= PANEL_ADOPT_MAX_PAGES) {
+    if (!panelHandoffStrips.containsKey(page) && panelHandoffStrips.size >= PANEL_HANDOFF_MAX_PAGES) {
         panelHandoffStrips.keys.firstOrNull()?.let { panelHandoffStrips.remove(it) }
     }
     panelHandoffStrips[page] = strip
@@ -42,7 +42,7 @@ internal fun WebtoonViewer.salvagePanelDecodeResult(page: ReaderPage, decoded: W
         if (bitmap != null && !bitmap.isRecycled) {
             var handedOff = false
             synchronized(panelBitmapLock) {
-                if (panelHandoffBitmaps.size < PANEL_ADOPT_MAX_PAGES) {
+                if (panelHandoffBitmaps.size < PANEL_HANDOFF_MAX_PAGES) {
                     panelHandoffBitmaps.remove(page)?.let { old ->
                         if (old !== bitmap) releasePanelBitmap(old)
                     }
@@ -567,7 +567,7 @@ internal fun WebtoonViewer.closePanelBitmapCache(handOffEnhanced: Boolean) {
                     releasePanelBitmap(bitmap)
                 } else {
                     if (!panelHandoffBitmaps.containsKey(page) &&
-                        panelHandoffBitmaps.size >= PANEL_ADOPT_MAX_PAGES
+                        panelHandoffBitmaps.size >= PANEL_HANDOFF_MAX_PAGES
                     ) {
                         panelHandoffBitmaps.keys.firstOrNull()?.let { victim ->
                             panelHandoffBitmaps.remove(victim)?.let { old ->

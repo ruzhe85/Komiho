@@ -59,7 +59,7 @@ internal fun WebtoonViewer.estimateRetainedResultBytes(): Long {
 /**
  * Komiho (2027-01-02): P4 —— 常驻结果位图字节预算（日志 143945 后定档 2GiB）。
  * 预算内直接返回；超出时按「handoff → 分镜缓存（非当前 keep 集）→ ebc」顺序释放引用。
- * 当前页/在屏页/当前分镜 keep 集永不淘汰。
+ * 分镜模式下 keep = 当前格所在面板的页（预取/邻格可被预算释放）；非分镜 keep 为空。
  */
 internal fun WebtoonViewer.enforceResultBudget() {
     var total = estimateRetainedResultBytes()
@@ -69,7 +69,20 @@ internal fun WebtoonViewer.enforceResultBudget() {
     var freedHandoff = 0L
     var freedChunk = 0L
     var freedPanel = 0L
-    val keep: Set<Int> = if (panelModeActive) panelKeepPages() else emptySet()
+    val keep: Set<Int> = if (panelModeActive) {
+        // 日志 163002：分镜反复进出时 panelKeepPages()（±1 格 + panelWantedPages 预取）
+        // 把 5~8 页 chunk 全护住，超预算时 enforce 每次只能掉 1 页、追不上 2.5GB 峰值。
+        // 预算释放只硬保「当前格所在面板」的页；预取/邻格页超预算时可先丢（只丢缓存引用
+        // 不 recycle），翻到那格时由 worker 补算一次。面板列表未就绪时退回完整 keep 防误清。
+        val current = panels.getOrNull(currentPanelIndex)
+        if (current != null && current.slices.isNotEmpty()) {
+            current.slices.mapTo(HashSet()) { it.pageIndex }
+        } else {
+            panelKeepPages()
+        }
+    } else {
+        emptySet()
+    }
     // 注意：total 是「去重后的位图总字节」，同一张位图常被 holder 与多个缓存同时引用：
     // 删除一个缓存条目必须重新估算 total，不能直接减去条目字节（否则会高估释放量、提前停止淘汰）。
     fun refreshTotal(freedInto: (Long) -> Unit) {
