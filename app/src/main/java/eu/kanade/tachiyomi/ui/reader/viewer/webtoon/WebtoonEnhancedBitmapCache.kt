@@ -14,8 +14,8 @@ import eu.kanade.tachiyomi.ui.reader.model.ReaderPage
  *    展开后尺寸变 → 键不同，不会复用错尺寸的位图）+ [enhancementCacheKey] 指纹；
  *  - 字节预算 LRU（accessOrder）；只缓存单图页（普通页/短页，约 20MB 级），单张准入
  *    ≤ budget/2；分块页（整页约 230.9MB）不进本缓存 —— 日志 123754 实证 1GiB 只装 ~4 页、
- *    小于 view cache 的 8 个 holder，顺序阅读命中恒 0；分块页改由更小的 view cache
- *    （[WebtoonViewer] 的 CHUNK_VIEW_CACHE_SIZE）覆盖同页/邻页回退；
+ *    小于 view cache 的 8 个 holder，顺序阅读命中恒 0；分块页改由固定的 view cache
+ *    （[WebtoonViewer] 的 RECYCLER_VIEW_CACHE_SIZE=5）覆盖同页/邻页回退；
  *  - 指纹变化整体作废（旧条目不可能再命中，防死条目占预算）；
  *  - 位图只移除引用、绝不显式 recycle —— 与全项目「Coil 位图靠 GC」约定一致，
  *    避免与仍持有该位图的 holder/SSIV 双回收。
