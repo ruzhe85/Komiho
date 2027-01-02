@@ -92,9 +92,9 @@ class WebtoonViewer(
 ) : Viewer {
 
     val downloadManager: DownloadManager by injectLazy()
-    private val readerPreferences: ReaderPreferences by injectLazy()
+    internal val readerPreferences: ReaderPreferences by injectLazy()
 
-    private val scope = MainScope()
+    internal val scope = MainScope()
 
     /** Komiho: 合并中的适配器重建任务（见 [refreshAdapter]），null = 没有待办。 */
     private var refreshJob: Job? = null
@@ -115,7 +115,7 @@ class WebtoonViewer(
      */
     private val frame = WebtoonFrame(activity)
 
-    private val panelOverlay = WebtoonPanelOverlayView(activity)
+    internal val panelOverlay = WebtoonPanelOverlayView(activity)
     // Komiho (2027-01-02): P3 拆分 —— 下列账本相关成员放宽为 internal，
     // 供 WebtoonViewerLedger.kt 的扩展函数（estimate/enforce/logPanelLedgerSnapshot）访问。
     internal var panelModeActive = false
@@ -133,17 +133,17 @@ class WebtoonViewer(
     internal val panelPages = ArrayList<ReaderPage>()
     private val panelChapterBreaks = HashSet<Int>()
     private var panelPreloadRequestedChapter: ReaderChapter? = null
-    private var panelTransitionPage: PanelTransitionPageState? = null
+    internal var panelTransitionPage: PanelTransitionPageState? = null
     private var panelSessionId = 0L
-    private val panelProfiles = HashMap<Int, WebtoonPanelDetector.PageProfile>()
+    internal val panelProfiles = HashMap<Int, WebtoonPanelDetector.PageProfile>()
 
     /** Komiho (2027-01-01): P1#6 profile 跨会话保留的条件键（页列表身份 + 裁边设置）。 */
     private var panelProfilesPageList: List<ReaderPage>? = null
     private var panelProfilesCropKey: String? = null
     private var panelRangeStart = 0
     private var panelRangeEnd = -1
-    private var panels: List<WebtoonPanel> = emptyList()
-    private var currentPanelIndex = -1
+    internal var panels: List<WebtoonPanel> = emptyList()
+    internal var currentPanelIndex = -1
     internal val panelBitmapLock = Any()
     internal val panelRawCache = LinkedHashMap<Int, Bitmap>()
     internal val panelEnhancedCache = LinkedHashMap<Int, Bitmap>()
@@ -153,15 +153,15 @@ class WebtoonViewer(
     // 切片从块裁剪成 owned 小位图：分镜零 NPU、零 137MB 整页拼合。随 startPanelMode 清空。
     internal val panelChunkCache =
         java.util.concurrent.ConcurrentHashMap<Int, eu.kanade.tachiyomi.util.MihonSyEnhancer.StripChunks>()
-    private val panelPendingPages = LinkedHashSet<Int>()
-    private val panelWantedPages = HashSet<Int>()
-    private var panelEnhanceInFlight = -1
+    internal val panelPendingPages = LinkedHashSet<Int>()
+    internal val panelWantedPages = HashSet<Int>()
+    internal var panelEnhanceInFlight = -1
     /** Komiho (2027-01-02): worker 世代号 —— 会话关闭/重开时递增，旧 worker 收尾后自行退出。 */
-    private var panelWorkerGeneration = 0
+    internal var panelWorkerGeneration = 0
     /** Komiho (2027-01-02): 分镜补算在途页（避免退出重进后新旧 worker 对同一页并发重复推理）。 */
-    private val panelDecodingPages = HashSet<ReaderPage>()
-    private var panelEnhanceJob: Job? = null
-    private var panelEnhanceSignal: Channel<Unit>? = null
+    internal val panelDecodingPages = HashSet<ReaderPage>()
+    internal var panelEnhanceJob: Job? = null
+    internal var panelEnhanceSignal: Channel<Unit>? = null
     internal val panelHandoffBitmaps = HashMap<ReaderPage, Bitmap>()
     /** Komiho (2027-01-02): 分镜产出的块列表退出时交接给 holder（同 bitmap handoff 语义）。 */
     internal val panelHandoffStrips =
@@ -170,7 +170,7 @@ class WebtoonViewer(
     internal val panelHandoffEnhancedPages = HashSet<ReaderPage>()
     /** 仍由 holder 持有的位图：共享给分镜显示，但回收时不能由分镜侧释放。 */
     internal val holderSharedBitmaps = HashSet<Bitmap>()
-    private val panelEnhanceStatusByPage = HashMap<Int, String>()
+    internal val panelEnhanceStatusByPage = HashMap<Int, String>()
     @Volatile
     internal var panelTransitionActive = false
     /** 退出分镜时记住的分镜标识与格内滚动，供再次进入时回到同一位置。 */
@@ -659,11 +659,6 @@ class WebtoonViewer(
 
     // region Komiho: 条漫分镜模式
 
-    private fun panelCropBorders(): Boolean =
-        (config.imageCropBorders && isContinuous) || (config.continuousCropBorders && !isContinuous)
-
-    private fun panelCropAggressive(): Boolean =
-        config.imageCropBordersAggressive && panelCropBorders()
 
     private fun panelNextChapterAfter(lastChapter: ReaderChapter): ReaderChapter? {
         val chapters = activity.viewModel.state.value.viewerChapters ?: return null
@@ -901,55 +896,6 @@ class WebtoonViewer(
         }
     }
 
-    private suspend fun loadPanelProfiles(
-        from: Int,
-        to: Int,
-        cached: Map<Int, WebtoonPanelDetector.PageProfile>,
-    ): Map<Int, WebtoonPanelDetector.PageProfile> {
-        val result = HashMap<Int, WebtoonPanelDetector.PageProfile>()
-        val crop = panelCropBorders()
-        val aggressive = panelCropAggressive()
-        for (index in from..to) {
-            cached[index]?.let {
-                result[index] = it
-                continue
-            }
-            val page = panelPages.getOrNull(index) ?: continue
-            // Komiho (2027-01-01): P1#6 解码复用 —— 分镜位图缓存里已有该页的软件位图
-            // （原图槽/未超分的增强图）时，直接缩成 360 宽预览做检测，省掉 readBytes +
-            // 预览解码。HARDWARE 位图读不了像素；位图本身已是 360 宽时 createScaledBitmap
-            // 会返回同一对象（不能回收），这两种情况都回退原预览路径。
-            val reusedPreview = synchronized(panelBitmapLock) {
-                val cand = panelRawCache[index] ?: panelEnhancedCache[index]
-                if (cand != null && !cand.isRecycled &&
-                    cand.config != Bitmap.Config.HARDWARE &&
-                    cand.width != WebtoonPanelDetector.PREVIEW_WIDTH
-                ) {
-                    runCatching { WebtoonPanelImageLoader.scalePreview(cand) }.getOrNull()
-                } else {
-                    null
-                }
-            }
-            if (reusedPreview != null) {
-                try {
-                    result[index] = WebtoonPanelDetector.profileFromBitmap(index, reusedPreview)
-                } finally {
-                    runCatching { reusedPreview.recycle() }
-                }
-                continue
-            }
-            // 分镜检测固定从原图解小预览：不受 NPU/增强像素影响，保证跨页白行判定稳定。
-            if (!ensurePageReady(page)) continue
-            val preview = WebtoonPanelImageLoader.loadPreview(page, crop, aggressive) ?: continue
-            try {
-                result[index] = WebtoonPanelDetector.profileFromBitmap(index, preview)
-            } finally {
-                runCatching { preview.recycle() }
-            }
-        }
-        return result
-    }
-
     /** 按进入分镜时视口中心所在的页内纵向位置，选中最接近/覆盖该位置的分镜。 */
     private fun findPanelTargetAt(pageIndex: Int, fraction: Float): Int {
         val eps = 0.005f
@@ -1170,7 +1116,7 @@ class WebtoonViewer(
         }
     }
 
-    private fun notifyPanelPageLoaded(panel: WebtoonPanel) {
+    internal fun notifyPanelPageLoaded(panel: WebtoonPanel) {
         panelPages.getOrNull(panel.startPageIndex)?.let { activity.onPageLoaded(it) }
     }
 
@@ -1178,307 +1124,11 @@ class WebtoonViewer(
      * 触发页面加载并等待现有状态流变为 Ready。
      * HttpPageLoader.loadPage() 是永不返回的挂起函数（靠状态流驱动），不能直接 await。
      */
-    private suspend fun ensurePageReady(page: ReaderPage): Boolean {
-        if (page.status == Page.State.Ready && page.stream != null) return true
-        val loader = page.chapter.pageLoader ?: return false
-        val loadJob = scope.launch(Dispatchers.IO) {
-            runCatching { loader.loadPage(page) }
-        }
-        return try {
-            val result = withTimeoutOrNull(PANEL_PAGE_LOAD_TIMEOUT_MS) {
-                page.statusFlow.first { state ->
-                    (state == Page.State.Ready && page.stream != null) || state is Page.State.Error
-                }
-            }
-            result == Page.State.Ready && page.stream != null
-        } finally {
-            loadJob.cancel()
-        }
-    }
-
-    private suspend fun loadPanelRenderSlices(
-        panel: WebtoonPanel,
-        cropBorders: Boolean,
-        cropAggressive: Boolean,
-        pageWidth: Int,
-    ): List<WebtoonPanelRenderSlice> {
-        val pages = panel.slices.map { it.pageIndex }.distinct()
-        // 全分镜同档：全部超分才用超分图，否则统一原图，保证跨页拼接缝两侧画质一致。
-        // Komiho (2027-01-02): chunk 页由 buildPanelRenderSlices 直接从块裁剪，不参与整页同档判定。
-        val bitmapPages = pages.filter { !panelChunkCache.containsKey(it) }
-        val useEnhanced = synchronized(panelBitmapLock) {
-            panelBitmapCacheOpen && bitmapPages.all { panelEnhancedCache[it]?.isRecycled == false }
-        }
-        val bitmaps = HashMap<Int, Bitmap?>()
-        for (slice in panel.slices) {
-            if (slice.pageIndex in bitmaps) continue
-            // Komiho (2027-01-02): P3 —— chunk 页由 buildPanelRenderSlices 直接从块裁剪，不解码。
-            if (panelChunkCache.containsKey(slice.pageIndex)) continue
-            val cached = synchronized(panelBitmapLock) {
-                if (!panelBitmapCacheOpen) null
-                else if (useEnhanced) {
-                    panelEnhancedCache[slice.pageIndex]?.takeIf { !it.isRecycled }
-                } else {
-                    panelRawCache[slice.pageIndex]?.takeIf { !it.isRecycled }
-                }
-            }
-            if (cached != null) {
-                bitmaps[slice.pageIndex] = cached
-                continue
-            }
-            // 缓存未命中才解全分辨率原图，超分交给后台队列逐页升级
-            val page = panelPages.getOrNull(slice.pageIndex)
-            if (page == null) {
-                bitmaps[slice.pageIndex] = null
-                continue
-            }
-            if (!ensurePageReady(page)) {
-                bitmaps[slice.pageIndex] = null
-                continue
-            }
-            val raw = WebtoonPanelImageLoader.loadDisplayPage(page, cropBorders, cropAggressive, pageWidth)
-            bitmaps[slice.pageIndex] = raw?.let { storePanelBitmap(panelRawCache, slice.pageIndex, it) }
-        }
-        currentCoroutineContext().ensureActive()
-        return buildPanelRenderSlices(panel, bitmaps)
-    }
-
-    private fun buildPanelRenderSlices(
-        panel: WebtoonPanel,
-        bitmaps: Map<Int, Bitmap?>,
-    ): List<WebtoonPanelRenderSlice> {
-        val result = ArrayList<WebtoonPanelRenderSlice>()
-        var renderedSlices = 0
-        val lastIndex = panel.slices.lastIndex
-        for ((index, slice) in panel.slices.withIndex()) {
-            // Komiho (2027-01-02): P3 —— 块页直接引用 HARDWARE 块本身作为渲染切片（不拷贝、
-            // 不拼合、零额外位图分配）：整页高的超大切片在 2x 宽度下会生成上百 MB 的 ARGB 位图，
-            // 硬件画布直接拒绝绘制（Canvas: trying to draw too large bitmap），且拷贝本身也卡顿。
-            val chunkStrip = panelChunkCache[slice.pageIndex]
-            if (chunkStrip != null) {
-                val chunks = chunkStrip.chunks
-                val rows2x = chunkStrip.chunkRows2x
-                val totalH = chunkStrip.totalRows2x
-                val fullW = chunks.firstOrNull()?.width ?: 0
-                if (fullW > 0 && totalH > 0) {
-                    val l = (slice.left * fullW).toInt().coerceIn(0, fullW - 1)
-                    val r = (slice.right * fullW).toInt().coerceIn(l + 1, fullW)
-                    var t = (slice.top * totalH).toInt().coerceIn(0, totalH - 1)
-                    var b = (slice.bottom * totalH).toInt().coerceIn(t + 1, totalH)
-                    // Komiho (2027-01-02): 跨页拼缝裁行 —— 块是 HARDWARE 读不了像素，按检测
-                    // 阶段预览行标记（profile.blankRows）沿缝向内裁近白行（与 isSeamBlankRow
-                    // 的 HARDWARE 回退同口径，坐标按 2x 页高 totalH 映射）。
-                    if (lastIndex > 0) {
-                        val profile = panelProfiles[slice.pageIndex]
-                        if (profile != null && profile.height > 0 && profile.blankRows.isNotEmpty()) {
-                            val maxTrim = ((fullW * PANEL_SEAM_TRIM_MAX_PREVIEW_ROWS) /
-                                WebtoonPanelDetector.PREVIEW_WIDTH).toInt().coerceAtLeast(1)
-                            val isBlankAt = { y: Int ->
-                                val py = ((y.toLong() * profile.height) / totalH).toInt()
-                                    .coerceIn(0, profile.blankRows.size - 1)
-                                profile.blankRows[py]
-                            }
-                            if (index > 0) {
-                                var trimmed = 0
-                                while (t < b - 1 && trimmed < maxTrim && isBlankAt(t)) {
-                                    t++
-                                    trimmed++
-                                }
-                            }
-                            if (index < lastIndex) {
-                                var trimmed = 0
-                                while (b > t + 1 && trimmed < maxTrim && isBlankAt(b - 1)) {
-                                    b--
-                                    trimmed++
-                                }
-                            }
-                        }
-                    }
-                    // 按块拆成相邻渲染切片：overlay 逐片按 srcRect 宽度缩放并纵向累加，等价于
-                    // 一条连续的分镜切片，但每片都直接引用 46MB 级的 HARDWARE 块，零拷贝。
-                    var emitted = false
-                    var cTop = 0
-                    for (ci in chunks.indices) {
-                        val c = chunks[ci]
-                        val cr = rows2x.getOrElse(ci) { c.height }
-                        val cEnd = cTop + cr
-                        val segS = maxOf(t, cTop)
-                        val segE = minOf(b, cEnd)
-                        if (segE > segS && !c.isRecycled) {
-                            result += WebtoonPanelRenderSlice(
-                                bitmap = c,
-                                src = android.graphics.RectF(
-                                    l.toFloat(),
-                                    (segS - cTop).toFloat(),
-                                    r.toFloat(),
-                                    (segE - cTop).toFloat(),
-                                ),
-                                owned = false,
-                            )
-                            emitted = true
-                        }
-                        cTop = cEnd
-                    }
-                    if (emitted) renderedSlices++
-                }
-                continue
-            }
-            val bitmap = bitmaps[slice.pageIndex] ?: continue
-            if (bitmap.isRecycled || bitmap.width <= 0 || bitmap.height <= 0) continue
-            val left = (slice.left * bitmap.width).toInt().coerceIn(0, bitmap.width - 1)
-            val right = (slice.right * bitmap.width).toInt().coerceIn(left + 1, bitmap.width)
-            var top = (slice.top * bitmap.height).toInt().coerceIn(0, bitmap.height - 1)
-            var bottom = (slice.bottom * bitmap.height).toInt().coerceIn(top + 1, bitmap.height)
-            if (lastIndex > 0) {
-                // 跨页拼接缝：检测用的是缩略图，边界可能残留半行到几行白边/浅灰页面边，
-                // 在整页位图上沿缝向内裁掉这些近白行，避免原图或超分下出现明显拼缝。
-                val maxTrim = ((bitmap.width * PANEL_SEAM_TRIM_MAX_PREVIEW_ROWS) /
-                    WebtoonPanelDetector.PREVIEW_WIDTH).toInt().coerceAtLeast(1)
-                val pixels = IntArray(bitmap.width)
-                // Komiho (2027-01-01): HARDWARE 位图读不了像素 —— 用检测阶段预览行标记回退（P1#6）。
-                val profile = panelProfiles[slice.pageIndex]
-                if (index > 0) {
-                    var trimmed = 0
-                    while (top < bottom - 1 && trimmed < maxTrim &&
-                        isSeamBlankRow(bitmap, profile, top, left, right, pixels)
-                    ) {
-                        top++
-                        trimmed++
-                    }
-                }
-                if (index < lastIndex) {
-                    var trimmed = 0
-                    while (bottom > top + 1 && trimmed < maxTrim &&
-                        isSeamBlankRow(bitmap, profile, bottom - 1, left, right, pixels)
-                    ) {
-                        bottom--
-                        trimmed++
-                    }
-                }
-            }
-            val src = android.graphics.RectF(
-                left.toFloat(),
-                top.toFloat(),
-                right.toFloat(),
-                bottom.toFloat(),
-            )
-            if (src.width() > 0f && src.height() > 0f) {
-                result += WebtoonPanelRenderSlice(
-                    bitmap = bitmap,
-                    src = src,
-                    owned = false,
-                )
-                renderedSlices++
-            }
-        }
-        // 跨页分镜必须所有切片齐全才能显示，缺页时宁可等齐也不要只显示其中一页的残片。
-        if (renderedSlices != panel.slices.size) return emptyList()
-        return result
-    }
-
-    /**
-     * Komiho (2027-01-01): 缝裁行判定（P1#6 缝裁软件化）：
-     *  - 软件位图：保持原像素精判 [isSeamWhiteRow]；
-     *  - HARDWARE 位图（超分增强产物）：读不了像素，旧实现 [isSeamWhiteRow] 直接返回 false
-     *    导致超分页拼缝白边静默保留。改用检测阶段的预览行空白标记（[PageProfile.blankRows]），
-     *    把整页行 y 按比例映射到预览行（y*profile.height/bitmap.height）。
-     */
-    private fun isSeamBlankRow(
-        bitmap: Bitmap,
-        profile: WebtoonPanelDetector.PageProfile?,
-        y: Int,
-        left: Int,
-        right: Int,
-        pixels: IntArray,
-    ): Boolean {
-        if (bitmap.config != Bitmap.Config.HARDWARE) {
-            return isSeamWhiteRow(bitmap, y, left, right, pixels)
-        }
-        if (profile == null || profile.height <= 0 || profile.blankRows.isEmpty()) return false
-        if (bitmap.height <= 0) return false
-        val py = ((y.toLong() * profile.height) / bitmap.height).toInt()
-            .coerceIn(0, profile.blankRows.size - 1)
-        return profile.blankRows[py]
-    }
-
-    private fun isSeamWhiteRow(
-        bitmap: Bitmap,
-        y: Int,
-        left: Int,
-        right: Int,
-        pixels: IntArray,
-    ): Boolean {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && bitmap.config == Bitmap.Config.HARDWARE) {
-            return false
-        }
-        val width = right - left
-        if (width <= 0 || y < 0 || y >= bitmap.height) return false
-        bitmap.getPixels(pixels, 0, width, left, y, width, 1)
-        var blank = 0
-        for (i in 0 until width) {
-            val pixel = pixels[i]
-            val a = (pixel ushr 24) and 0xFF
-            if (a < 128) {
-                blank++
-                continue
-            }
-            val r = (pixel shr 16) and 0xFF
-            val g = (pixel shr 8) and 0xFF
-            val b = pixel and 0xFF
-            val isWhite = r >= PANEL_SEAM_WHITE_CHANNEL &&
-                g >= PANEL_SEAM_WHITE_CHANNEL &&
-                b >= PANEL_SEAM_WHITE_CHANNEL
-            val isBlack = r <= PANEL_SEAM_BLACK_CHANNEL &&
-                g <= PANEL_SEAM_BLACK_CHANNEL &&
-                b <= PANEL_SEAM_BLACK_CHANNEL
-            if (isWhite || isBlack) {
-                blank++
-            }
-        }
-        return blank.toFloat() / width >= PANEL_SEAM_WHITE_RATIO
-    }
-
-    private fun buildPanelRenderFromCache(panel: WebtoonPanel): List<WebtoonPanelRenderSlice>? {
-        val pages = panel.slices.map { it.pageIndex }.distinct()
-        if (pages.isEmpty()) return null
-        // Komiho (2027-01-02): 含块页的分镜切片要拷贝 HARDWARE 块，不能留在主线程同步做 ——
-        // 交给 loadPanelRenderSlices 在 IO 线程构建（切格/刷新走异步分支）。
-        if (pages.any { panelChunkCache.containsKey(it) }) return null
-        val bitmaps = HashMap<Int, Bitmap?>()
-        synchronized(panelBitmapLock) {
-            if (!panelBitmapCacheOpen) return null
-            val crossPage = panel.slices.size > 1
-            val allEnhanced = pages.all { panelEnhancedCache[it]?.isRecycled == false }
-            // 跨页拼接分镜必须整组同档（全原图或全超分），避免页缝两侧画质不一致；
-            // 单页分镜则逐页优先用超分图，部分页超分也能立即显示。
-            val useEnhanced = !crossPage || allEnhanced
-            for (pageIndex in pages) {
-                val bitmap = if (useEnhanced) {
-                    panelEnhancedCache[pageIndex]?.takeIf { !it.isRecycled }
-                        ?: if (crossPage) null else panelRawCache[pageIndex]?.takeIf { !it.isRecycled }
-                } else {
-                    panelRawCache[pageIndex]?.takeIf { !it.isRecycled }
-                }
-                if (bitmap != null) bitmaps[pageIndex] = bitmap
-            }
-        }
-        if (pages.any { it !in bitmaps }) return null
-        return buildPanelRenderSlices(panel, bitmaps).takeIf { it.isNotEmpty() }
-    }
-
-    private fun shouldUseCoilEnhance(page: ReaderPage, cropAggressive: Boolean): Boolean {
-        val einkGrayOn = Injekt.get<UiPreferences>().isEinkGrayscaleActive
-        val gammaNeedsDecode = Build.VERSION.SDK_INT < Build.VERSION_CODES.S &&
-            readerPreferences.gammaValueOrNull() != null
-        val enhanced = readerPreferences.enhancementMode.get() != 0 && !page.skipEnhance
-        return enhanced || einkGrayOn || cropAggressive || gammaNeedsDecode
-    }
-
     /**
      * 分镜专用增强解码：与 holder 走同一条 Coil 增强链（同样带 chunkStripSlot），
      * 超长页产出块列表（不拼合 36MP 整页），普通页产出整页增强图。
      */
-    private data class PanelEnhancedDecode(
+    internal data class PanelEnhancedDecode(
         val bitmap: Bitmap?,
         val chunks: eu.kanade.tachiyomi.util.MihonSyEnhancer.StripChunks?,
         val enhanced: Boolean,
@@ -1486,596 +1136,12 @@ class WebtoonViewer(
         val aborted: Boolean,
     )
 
-    private suspend fun decodePanelEnhancedPage(
-        page: ReaderPage,
-        pageIndex: Int,
-        cropBorders: Boolean,
-        cropAggressive: Boolean,
-        profiles: Map<Int, WebtoonPanelDetector.PageProfile>,
-        pageWidth: Int,
-    ): PanelEnhancedDecode? {
-        val enhanced = readerPreferences.enhancementMode.get() != 0 && !page.skipEnhance
-        val source = runCatching {
-            val streamFn = page.stream ?: return@runCatching null
-            streamFn().use { Buffer().readFrom(it) }
-        }.getOrNull() ?: return null
-        if (!isStandardImageStream(source)) return null
-        val height = panelPageDisplayHeightPx(pageIndex, pageWidth, profiles)
-        // Komiho (2027-01-02): 分镜解码同样走分块槽 —— 超长页直接产出块列表，
-        // 避免非分块路径的 36MP 收口与 2121x16971（144MB）整页拼合。
-        val chunkSlot = ChunkStripSlot()
-        // Komiho (2027-01-02): P1#6-⑤ 三路解码合一 —— 请求参数与 holder 的 Coil 分支
-        // 统一由 webtoonDecodeRequestBuilder 构建（同一条增强解码链，消除参数漂移）。
-        val request = eu.kanade.tachiyomi.data.coil.webtoonDecodeRequestBuilder(
-            activity,
-            eu.kanade.tachiyomi.data.coil.WebtoonDecodeRequestParams(
-                source = source,
-                pageIndex = pageIndex,
-                enhanced = enhanced,
-                originalSizeDisplay = config.originalSize,
-                cropBorders = cropBorders,
-                cropBordersAggressive = cropAggressive,
-                // Komiho (2027-01-01): 诊断标记 —— 日志 from=panel#N，与 holder 来源区分开。
-                panelDecode = true,
-                size = coil3.size.Size(pageWidth, height),
-                // 与 holder 同口径：原始尺寸显示模式不分块（退出交接给 holder 时显示模式一致）。
-                chunkSlot = if (config.originalSize) null else chunkSlot,
-                enhanceMeta = page.enhanceMeta,
-            ),
-        ).build()
-        val result = runCatching { activity.imageLoader.execute(request) }.getOrNull()
-        val chunks = chunkSlot.chunks?.takeIf { it.chunks.isNotEmpty() }
-        chunkSlot.chunks = null
-        val bitmap = if (chunks == null) {
-            ((result as? SuccessResult)?.image as? BitmapImage)?.bitmap
-                ?.takeIf { !it.isRecycled } ?: return null
-        } else {
-            null
-        }
-        // Komiho (2027-01-02): P1#6-⑤ —— skip/计时/打断三态统一从
-        // consumeWebtoonDecodeOutcome 消费（与 holder 的 Coil 分支同源）；
-        // P2 起读本页显式 meta（挂 ReaderPage）。
-        val outcome = eu.kanade.tachiyomi.data.coil.consumeWebtoonDecodeOutcome(
-            pageIndex,
-            page.enhanceMeta,
-        )
-        return PanelEnhancedDecode(bitmap, chunks, outcome.enhanced, outcome.skipped, outcome.aborted)
-    }
-
-    private fun panelEnhanceStatusEnabled(): Boolean =
-        readerPreferences.enhancementMode.get() != 0
-
-    private fun panelEnhanceStatusText(decoded: PanelEnhancedDecode): String {
-        val success = decoded.enhanced && !decoded.skipped && !decoded.aborted
-        return if (success) "OK" else "SKIP"
-    }
-
-    internal fun panelEnhanceStatusForPage(pageIndex: Int): String =
-        panelEnhanceStatusByPage[pageIndex] ?: "OK"
-
-    private fun updatePanelEnhanceStatus(panel: WebtoonPanel) {
-        val status = if (panelEnhanceStatusEnabled()) {
-            val pages = panel.slices.map { it.pageIndex }.distinct()
-            val displayedEnhanced = synchronized(panelBitmapLock) {
-                panelBitmapCacheOpen &&
-                    pages.isNotEmpty() &&
-                    // Komiho (2027-01-02): P3 —— chunk 页的块列表已是增强终态，同样算 enhanced。
-                    pages.all { panelEnhancedCache.containsKey(it) || panelChunkCache.containsKey(it) }
-            }
-            if (!displayedEnhanced) {
-                // 超分尚未完成的原图占位阶段
-                "SKIP"
-            } else {
-                pages.firstNotNullOfOrNull { panelEnhanceStatusByPage[it] } ?: "OK"
-            }
-        } else {
-            null
-        }
-        activity.viewModel.setEnhanceStatus(status)
-    }
-
-    private fun panelPageWidthPx(): Int {
-        val margin = Resources.getSystem().displayMetrics.widthPixels * (config.sidePadding / 100f)
-        val recyclerWidth = if (recycler.width > 0) {
-            recycler.width
-        } else {
-            activity.resources.displayMetrics.widthPixels
-        }
-        return (recyclerWidth - 2f * margin).toInt().coerceAtLeast(1)
-    }
-
-    private fun panelPageDisplayHeightPx(
-        pageIndex: Int,
-        width: Int,
-        profiles: Map<Int, WebtoonPanelDetector.PageProfile>,
-    ): Int {
-        val profile = profiles[pageIndex]
-        if (profile != null && profile.height > 0) {
-            return (width.toLong() * profile.height / WebtoonPanelDetector.PREVIEW_WIDTH)
-                .toInt()
-                .coerceAtLeast(1)
-        }
-        return activity.resources.displayMetrics.heightPixels.coerceAtLeast(1)
-    }
-
-    private fun schedulePanelEnhancements(panelIndex: Int) {
-        if (!panelModeActive) return
-        val panel = panels.getOrNull(panelIndex) ?: return
-        val desired = ArrayList<Int>()
-        val seen = HashSet<Int>()
-        fun addPanelPages(target: WebtoonPanel) {
-            for (slice in target.slices) {
-                if (seen.add(slice.pageIndex)) desired += slice.pageIndex
-            }
-        }
-        addPanelPages(panel)
-        var extraPages = 0
-        var nextIndex = panelIndex + 1
-        while (nextIndex < panels.size && extraPages < PANEL_ENHANCE_PREFETCH_PAGES) {
-            val before = seen.size
-            addPanelPages(panels[nextIndex])
-            extraPages += seen.size - before
-            nextIndex++
-        }
-        val aggressive = panelCropAggressive()
-        val candidates = desired.filter { pageIndex ->
-            val page = panelPages.getOrNull(pageIndex)
-            page != null && shouldUseCoilEnhance(page, aggressive)
-        }
-        var shouldSignal = false
-        synchronized(panelBitmapLock) {
-            if (!panelBitmapCacheOpen) return
-            panelWantedPages.clear()
-            panelWantedPages.addAll(desired)
-            panelPendingPages.clear()
-            for (pageIndex in candidates) {
-                if (pageIndex == panelEnhanceInFlight) continue
-                if (panelEnhancedCache.containsKey(pageIndex)) continue
-                panelPendingPages.add(pageIndex)
-            }
-            shouldSignal = panelPendingPages.isNotEmpty()
-        }
-        if (shouldSignal) {
-            panelEnhanceSignal?.trySend(Unit)
-        }
-    }
-
-    private suspend fun runPanelEnhanceWorker(signal: Channel<Unit>, generation: Int) {
-        while (panelModeActive && generation == panelWorkerGeneration) {
-            val pageIndex = synchronized(panelBitmapLock) {
-                var found = -1
-                while (panelPendingPages.isNotEmpty()) {
-                    val candidate = panelPendingPages.first()
-                    panelPendingPages.remove(candidate)
-                    if (
-                        panelBitmapCacheOpen &&
-                        candidate in panelWantedPages &&
-                        panelEnhancedCache[candidate] == null &&
-                        panelEnhanceInFlight != candidate
-                    ) {
-                        panelEnhanceInFlight = candidate
-                        found = candidate
-                        break
-                    }
-                }
-                found
-            }
-            if (pageIndex < 0) {
-                try {
-                    signal.receive()
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Throwable) {
-                    break
-                }
-                continue
-            }
-            if (generation != panelWorkerGeneration) break
-            try {
-                enhancePanelPage(pageIndex)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Throwable) {
-                logcat(LogPriority.WARN, e)
-            } finally {
-                synchronized(panelBitmapLock) {
-                    if (panelEnhanceInFlight == pageIndex) panelEnhanceInFlight = -1
-                }
-            }
-        }
-    }
-
-    /**
-     * Komiho (2027-01-02): 分镜按需补算 —— 优先复用已有增强结果（块缓存 / holder 终态 / ebc），
-     * holder 正在解码的页等其完成回调收编；确实没有增强结果且无在途 holder 的页，
-     * 才用普通 Coil 增强链补算一次（单页单飞，不重复跑 NPU）。
-     */
-    private suspend fun enhancePanelPage(pageIndex: Int) {
-        if (!panelModeActive) return
-        if (panelChunkCache.containsKey(pageIndex)) return
-        if (synchronized(panelBitmapLock) { panelEnhancedCache[pageIndex]?.isRecycled == false }) return
-        val page = panelPages.getOrNull(pageIndex) ?: return
-        // 0) 上一会话/收尾 worker 落下的 handoff 结果先收编：退出重进后旧 worker 才完成补算时，
-        //    新会话 worker 之前只看 panel 缓存，会忽略 handoff 并把同一页再推理一遍。
-        if (adoptPanelHandoffForPage(pageIndex, page)) {
-            refreshCurrentPanelAfterEnhance(pageIndex)
-            return
-        }
-        // 1) holder 已有终态就收编；在途解码等回调，不另起推理。
-        //    只收编到原图占位不算完成 —— 继续走补算，不能让原图占位把该页卡在未增强状态。
-        holderForPage(page)?.let { holder ->
-            val adopted = adoptHolderResultForPanel(pageIndex, holder)
-            if (adopted && hasEnhancedPanelResult(pageIndex)) {
-                refreshCurrentPanelAfterEnhance(pageIndex)
-                return
-            }
-            if (holder.isDecodePending()) return
-        }
-        // 2) ebc 命中直接收编，避免 holder 回收后再跑一遍 NPU。
-        if (adoptEnhancedBitmapCacheForPanel(pageIndex, page)) {
-            refreshCurrentPanelAfterEnhance(pageIndex)
-            return
-        }
-        val cropBorders = panelCropBorders()
-        val cropAggressive = panelCropAggressive()
-        if (!shouldUseCoilEnhance(page, cropAggressive)) return
-        val pageWidth = panelPageWidthPx()
-        val profiles = HashMap(panelProfiles)
-        if (!ensurePageReady(page)) return
-        if (!panelModeActive) return
-        // ensurePageReady 期间 holder/缓存可能已有结果（或新起在途解码），二次确认后再补算。
-        if (panelChunkCache.containsKey(pageIndex)) return
-        if (synchronized(panelBitmapLock) { panelEnhancedCache[pageIndex]?.isRecycled == false }) return
-        holderForPage(page)?.let { holder ->
-            val adopted = adoptHolderResultForPanel(pageIndex, holder)
-            if (adopted && hasEnhancedPanelResult(pageIndex)) {
-                refreshCurrentPanelAfterEnhance(pageIndex)
-                return
-            }
-            if (holder.isDecodePending()) return
-        }
-        var decoded: PanelEnhancedDecode? = null
-        if (!panelDecodingPages.add(page)) return
-        try {
-            decoded = withIOContext {
-                decodePanelEnhancedPage(page, pageIndex, cropBorders, cropAggressive, profiles, pageWidth)
-            }
-        } finally {
-            panelDecodingPages.remove(page)
-        }
-        val result = decoded
-        if (result == null) {
-            // 补算失败/无结果：被 defer 的 holder 立刻放行，走它自己的常规 Coil 路径。
-            adapter.pageHoldersSnapshot().filter { it.boundPage() === page }
-                .forEach { it.refreshAfterPanelMode(force = true) }
-            return
-        }
-        // decode 期间分镜可能已退出/重进/翻页：按页对象重新定位当前 panelPages 下标，
-        // 不再需要（分镜已关或该页不在预取窗口）时转入 handoff，别把刚算完的推理结果丢掉。
-        // 注意不能只看「!panelModeActive」——重进后该页可能不在新会话预取窗口里，
-        // 而退出瞬间被 defer 的 holder 还在等结果，必须一律走 handoff + 唤醒。
-        val currentIndex = panelPages.indexOf(page)
-        if (result.chunks != null) {
-            // Komiho (2027-01-02): 超长页分镜补算产出的是块列表（走分块槽，无整页拼合）。
-            // 分块页不进 ebc（日志 123754：1GiB 只装 ~4 页、命中恒 0）；结果只进 panelChunkCache/
-            // handoff，退出分镜后由分块页专用 view cache（2 个离屏 holder）覆盖邻页回退。
-            val stillNeeded = currentIndex >= 0 && synchronized(panelBitmapLock) {
-                panelBitmapCacheOpen && currentIndex in panelWantedPages
-            }
-            var handled = false
-            if (stillNeeded) {
-                var storedStrip: eu.kanade.tachiyomi.util.MihonSyEnhancer.StripChunks? = null
-                synchronized(panelBitmapLock) {
-                    if (panelBitmapCacheOpen) {
-                        if (panelChunkCache.size > 16) panelChunkCache.clear()
-                        panelChunkCache[currentIndex] = result.chunks
-                        storedStrip = result.chunks
-                    }
-                }
-                if (storedStrip != null) {
-                    if (panelEnhanceStatusEnabled()) {
-                        panelEnhanceStatusByPage[currentIndex] = panelEnhanceStatusText(result)
-                    }
-                    refreshCurrentPanelAfterEnhance(currentIndex)
-                    notifyHoldersOfPanelResult(page)
-                    handled = true
-                }
-            }
-            if (!handled) {
-                salvagePanelDecodeResult(page, result)
-            }
-            return
-        }
-        val bitmap = result.bitmap ?: return
-        var stored: Bitmap? = null
-        try {
-            val stillNeeded = currentIndex >= 0 && synchronized(panelBitmapLock) {
-                panelBitmapCacheOpen && currentIndex in panelWantedPages
-            }
-            var handled = false
-            if (stillNeeded && panelModeActive) {
-                stored = storePanelBitmap(panelEnhancedCache, currentIndex, bitmap)
-                if (stored != null) {
-                    if (panelEnhanceStatusEnabled()) {
-                        panelEnhanceStatusByPage[currentIndex] = panelEnhanceStatusText(result)
-                    }
-                    // Komiho (2027-01-02): P1#6-⑤ —— 分镜补算单图结果同样写 ebc
-                    // （此前只进 panelEnhancedCache，滚出重进会重跑 NPU）。
-                    // 口径与 holder onDecodeCompleted 一致：enhanced 且非 aborted 才写
-                    //（skipped 是确定性终态，也缓存原图；aborted/失败不写）。
-                    if (result.enhanced && !result.aborted) {
-                        val (bucketW, bucketH) = panelCacheBucket()
-                        enhancedBitmapCache.put(
-                            page,
-                            bucketW,
-                            bucketH,
-                            readerPreferences.enhancementCacheKey(),
-                            bitmap,
-                        )
-                    }
-                    val keep = synchronized(panelBitmapLock) { panelWantedPages.toSet() }
-                    trimPanelBitmapCache(panelEnhancedCache, PANEL_ENHANCED_CACHE_LIMIT, keep)
-                    evictRawForEnhancedPages()
-                    refreshCurrentPanelAfterEnhance(currentIndex)
-                    notifyHoldersOfPanelResult(page)
-                    handled = true
-                }
-            }
-            if (!handled) {
-                salvagePanelDecodeResult(page, result)
-                // handoff 已接管或丢弃该位图，finally 不再回收。
-                stored = bitmap
-            }
-        } finally {
-            if (stored == null && !bitmap.isRecycled) {
-                runCatching { bitmap.recycle() }
-            }
-        }
-    }
-
-    /** 统一入口：限制 handoff 块列表上限，避免退出后把大量 200MB 级块列表长期挂在 map 里。 */
-    private fun putPanelHandoffStrip(page: ReaderPage, strip: eu.kanade.tachiyomi.util.MihonSyEnhancer.StripChunks) {
-        if (!panelHandoffStrips.containsKey(page) && panelHandoffStrips.size >= PANEL_ADOPT_MAX_PAGES) {
-            panelHandoffStrips.keys.firstOrNull()?.let { panelHandoffStrips.remove(it) }
-        }
-        panelHandoffStrips[page] = strip
-    }
-
-    /**
-     * Komiho (2027-01-02): 分镜补算完成时若已退出分镜，把结果转入 handoff（块列表/整页位图），
-     * holder 绑定该页或下次进分镜可直接复用，避免退出/重进把同一页再推理一遍。
-     */
-    private fun salvagePanelDecodeResult(page: ReaderPage, decoded: PanelEnhancedDecode) {
-        val chunks = decoded.chunks
-        if (chunks != null) {
-            // 分块页不进 ebc（见 enhancePanelPage 注释），只走 handoff 交给 holder/分镜复用。
-            putPanelHandoffStrip(page, chunks)
-        } else {
-            val bitmap = decoded.bitmap
-            if (bitmap != null && !bitmap.isRecycled) {
-                var handedOff = false
-                synchronized(panelBitmapLock) {
-                    if (panelHandoffBitmaps.size < PANEL_ADOPT_MAX_PAGES) {
-                        panelHandoffBitmaps.remove(page)?.let { old ->
-                            if (old !== bitmap) releasePanelBitmap(old)
-                        }
-                        panelHandoffBitmaps[page] = bitmap
-                        if (decoded.enhanced) panelHandoffEnhancedPages += page
-                        else panelHandoffEnhancedPages -= page
-                        handedOff = true
-                    }
-                }
-                if (handedOff && decoded.enhanced && !decoded.aborted) {
-                    // Komiho (2027-01-02): P1#6-⑤ —— 交接出去且未被回收的单图也写 ebc
-                    //（handoff bitmap 可能被 holder 回收，ebc 命中可复用）。
-                    val (bucketW, bucketH) = panelCacheBucket()
-                    enhancedBitmapCache.put(
-                        page,
-                        bucketW,
-                        bucketH,
-                        readerPreferences.enhancementCacheKey(),
-                        bitmap,
-                    )
-                }
-                if (!handedOff && !bitmap.isRecycled) {
-                    runCatching { bitmap.recycle() }
-                }
-            }
-        }
-        // 退出分镜瞬间被 defer 的 holder 还在等这一页的结果：落地后立刻刷新它（会取走 handoff 显示）。
-        notifyHoldersOfPanelResult(page)
-    }
-
-    /**
-     * 补算结果落地后唤醒绑定该页的 holder：正常阅读下直接消费 handoff；若分镜又已进入，
-     * setImage 会置 panelNeedsRefresh，保证下次退出时一定会重渲染（不依赖该页还在分镜缓存里）。
-     */
-    private fun notifyHoldersOfPanelResult(page: ReaderPage) {
-        val holders = adapter.pageHoldersSnapshot().filter { it.boundPage() === page }
-        holders.forEach { it.refreshAfterPanelMode(force = true) }
-    }
-
-    /** 分镜补算是否仍在跑该页（退出分镜瞬间 holder 据此让路，避免同一页再起一次推理）。 */
-    fun isPanelDecodeInFlight(page: ReaderPage): Boolean = panelDecodingPages.contains(page)
-
-    /** 该页是否有尚未消费的分镜 handoff 结果（块列表或未回收位图）。 */
-    fun hasPanelHandoff(page: ReaderPage): Boolean {
-        if (panelHandoffStrips.containsKey(page)) return true
-        val b = synchronized(panelBitmapLock) { panelHandoffBitmaps[page] }
-        return b != null && !b.isRecycled
-    }
-
-    private fun holderForPage(page: ReaderPage): WebtoonPageHolder? =
-        adapter.pageHoldersSnapshot().firstOrNull { it.boundPage() === page }
-
-    /** 该页是否已有「增强终态」结果（块列表或整页增强位图）；仅原图占位不算。 */
-    private fun hasEnhancedPanelResult(pageIndex: Int): Boolean =
-        panelChunkCache.containsKey(pageIndex) ||
-            synchronized(panelBitmapLock) { panelEnhancedCache[pageIndex]?.isRecycled == false }
-
-    /**
-     * Komiho (2027-01-02): 把 handoff 里该页的结果收编进当前分镜会话缓存。
-     * 返回 true = 已有增强终态（块列表/增强位图）；仅原图占位时放入原图槽并返回 false 继续补算。
-     */
-    private fun adoptPanelHandoffForPage(pageIndex: Int, page: ReaderPage): Boolean {
-        val open = synchronized(panelBitmapLock) { panelBitmapCacheOpen }
-        if (!open) return false
-        val strip = panelHandoffStrips.remove(page)
-        if (strip != null) {
-            synchronized(panelBitmapLock) {
-                if (panelBitmapCacheOpen) {
-                    if (panelChunkCache.size > 16) panelChunkCache.clear()
-                    panelChunkCache[pageIndex] = strip
-                }
-            }
-            if (panelEnhanceStatusEnabled()) panelEnhanceStatusByPage[pageIndex] = "OK"
-            return true
-        }
-        var bitmap: Bitmap? = null
-        var enhanced = false
-        synchronized(panelBitmapLock) {
-            val b = panelHandoffBitmaps.remove(page)
-            if (b != null && !b.isRecycled) {
-                bitmap = b
-                enhanced = page in panelHandoffEnhancedPages
-            }
-            panelHandoffEnhancedPages.remove(page)
-        }
-        val bmp = bitmap ?: return false
-        synchronized(panelBitmapLock) {
-            if (!panelBitmapCacheOpen) return false
-            holderSharedBitmaps += bmp
-            if (enhanced) {
-                panelEnhancedCache[pageIndex] = bmp
-            } else if (!panelRawCache.containsKey(pageIndex)) {
-                panelRawCache[pageIndex] = bmp
-            }
-        }
-        if (panelEnhanceStatusEnabled()) {
-            panelEnhanceStatusByPage[pageIndex] = if (enhanced) "OK" else "SKIP"
-        }
-        return enhanced
-    }
-
-    private fun panelCacheBucket(): Pair<Int, Int> {
-        val w = recycler.width.takeIf { it > 0 }
-            ?: activity.resources.displayMetrics.widthPixels
-        val h = recycler.height.takeIf { it > 0 }
-            ?: activity.resources.displayMetrics.heightPixels
-        return w to h
-    }
-
-    private fun adoptEnhancedBitmapCacheForPanel(pageIndex: Int, page: ReaderPage): Boolean {
-        val (viewW, viewH) = panelCacheBucket()
-        val fingerprint = readerPreferences.enhancementCacheKey()
-        // ebc 仅缓存单图页；分块页不进 ebc（由 view cache/handoff 复用）。
-        val cached = enhancedBitmapCache.get(page, viewW, viewH, fingerprint)
-            ?.takeIf { !it.isRecycled } ?: return false
-        adoptEnhancedBitmapForPanel(pageIndex, cached)
-        return true
-    }
-
-    private fun adoptEnhancedBitmapForPanel(pageIndex: Int, bitmap: Bitmap) {
-        synchronized(panelBitmapLock) {
-            if (!panelBitmapCacheOpen) return
-            // ebc 不回收位图（靠 GC），标记为共享避免分镜侧显式 recycle。
-            holderSharedBitmaps += bitmap
-            panelRawCache.remove(pageIndex)?.let { old ->
-                if (old !== bitmap) releasePanelBitmap(old)
-            }
-            panelEnhancedCache.put(pageIndex, bitmap)?.let { old ->
-                if (old !== bitmap) releasePanelBitmap(old)
-            }
-        }
-        if (panelEnhanceStatusEnabled()) {
-            panelEnhanceStatusByPage[pageIndex] = "OK"
-        }
-    }
-
-    /**
-     * 把 holder 当前持有的终态（chunk 块列表 / 整页位图）收编进分镜缓存。
-     * 返回 true 表示缓存有更新，调用方应刷新当前分镜。
-     */
-    private fun adoptHolderResultForPanel(pageIndex: Int, holder: WebtoonPageHolder): Boolean {
-        val page = panelPages.getOrNull(pageIndex) ?: return false
-        if (holder.boundPage() !== page) return false
-        if (holder.isChunkDisplay()) {
-            val strip = holder.panelStrip() ?: return false
-            synchronized(panelBitmapLock) {
-                if (!panelBitmapCacheOpen) return false
-                if (panelChunkCache.size > 16) panelChunkCache.clear()
-                panelChunkCache[pageIndex] = strip
-            }
-            if (panelEnhanceStatusEnabled()) {
-                panelEnhanceStatusByPage[pageIndex] = "OK"
-            }
-            return true
-        }
-        val bitmap = holder.displayedBitmap() ?: return false
-        if (bitmap.isRecycled) return false
-        val enhanced = holder.isDisplayingFinalBitmap()
-        var adopted = false
-        synchronized(panelBitmapLock) {
-            if (!panelBitmapCacheOpen) return false
-            if (enhanced) {
-                holderSharedBitmaps += bitmap
-                panelRawCache.remove(pageIndex)?.let { old ->
-                    if (old !== bitmap) releasePanelBitmap(old)
-                }
-                panelEnhancedCache.put(pageIndex, bitmap)?.let { old ->
-                    if (old !== bitmap) releasePanelBitmap(old)
-                }
-                adopted = true
-            } else if (!panelEnhancedCache.containsKey(pageIndex) && !panelRawCache.containsKey(pageIndex)) {
-                holderSharedBitmaps += bitmap
-                panelRawCache[pageIndex] = bitmap
-                adopted = true
-            }
-        }
-        if (!adopted) return false
-        if (panelEnhanceStatusEnabled()) {
-            panelEnhanceStatusByPage[pageIndex] = if (enhanced) "OK" else "SKIP"
-        }
-        return true
-    }
-
-    /**
-     * Komiho (2027-01-02): 分镜期间 holder 的在途解码落地 —— 收编进分镜缓存并刷新当前分镜。
-     * 由 [WebtoonPageHolder] 的 onDecodeCompleted 在主线程回调。
-     */
-    fun onHolderDecodeCompletedDuringPanel(page: ReaderPage, holder: WebtoonPageHolder) {
-        if (!panelModeActive) return
-        val pageIndex = panelPages.indexOf(page)
-        if (pageIndex < 0) return
-        if (adoptHolderResultForPanel(pageIndex, holder)) {
-            refreshCurrentPanelAfterEnhance(pageIndex)
-        }
-    }
-
-    private fun refreshCurrentPanelAfterEnhance(pageIndex: Int) {
-        if (!panelModeActive) return
-        if (panelTransitionPage != null) return
-        val panel = panels.getOrNull(currentPanelIndex) ?: return
-        if (panel.slices.none { it.pageIndex == pageIndex }) return
-        if (panel.slices.any { panelChunkCache.containsKey(it.pageIndex) }) {
-            // Komiho (2027-01-02): 含块页的切片要从 HARDWARE 块裁出（拷贝不能放主线程），
-            // 走异步原地刷新：构建完成后 updatePanel 直接替换画面，保留当前格内滚动位置，
-            // 不再走 showWebtoonPanel（那会把 scrollY 重置回格首，表现为增强完成后画面跳回起点）。
-            reloadCurrentPanelInPlace(panel, currentPanelIndex)
-            return
-        }
-        val render = buildPanelRenderFromCache(panel) ?: return
-        panelOverlay.updatePanel(render)
-        updatePanelEnhanceStatus(panel)
-        notifyPanelPageLoaded(panel)
-        trimPanelCachesForPanel(panel)
-    }
 
     /**
      * Komiho (2027-01-02): 当前分镜原地刷新（增强/收编结果落地后替换切片）。
      * 与切格路径不同：不重置滚动位置、不触发切换动画/加载态，用 [WebtoonPanelOverlayView.updatePanel]。
      */
-    private fun reloadCurrentPanelInPlace(panel: WebtoonPanel, index: Int) {
+    internal fun reloadCurrentPanelInPlace(panel: WebtoonPanel, index: Int) {
         val crop = panelCropBorders()
         val aggressive = panelCropAggressive()
         val pageWidth = panelPageWidthPx()
@@ -2095,382 +1161,11 @@ class WebtoonViewer(
         }
     }
 
-    internal fun releasePanelBitmap(bitmap: Bitmap) {
-        if (bitmap.isRecycled) return
-        // ebc 不回收位图（靠 GC），且可能仍引用同一张共享位图：显式回收前必须避开。
-        if (enhancedBitmapCache.contains(bitmap)) return
-        val deferred = synchronized(panelBitmapLock) {
-            // holder 仍在显示的位图只共享引用，回收由 holder 生命周期负责。
-            if (bitmap in holderSharedBitmaps) return
-            if (panelTransitionActive) {
-                panelDeferredRecycles += bitmap
-                true
-            } else {
-                false
-            }
-        }
-        if (!deferred) {
-            // Komiho (2027-01-01): P0 保险 —— 回收前核对该位图没有被任何 holder 正在显示。
-            // 覆盖「handoff 残留位图被 open 裁剪回收、但某 holder 仍以其为显示对象」的畸形路径；
-            // 命中即跳过回收并记 DiagLog（真机分镜进出确认无命中后，这条只是零成本的断言）。
-            if (isBitmapDisplayedByAnyHolder(bitmap)) {
-                eu.kanade.tachiyomi.diagnostic.DiagLog.w(
-                    "PanelBitmapGuard",
-                    "release skipped: bitmap still displayed by a holder",
-                )
-                return
-            }
-            runCatching { bitmap.recycle() }
-        }
-    }
-
-    private fun flushPanelDeferredRecycles() {
-        val pending = synchronized(panelBitmapLock) {
-            val copy = ArrayList(panelDeferredRecycles)
-            panelDeferredRecycles.clear()
-            copy
-        }
-        pending.forEach { bitmap ->
-            // Komiho (2027-01-01): 与 releasePanelBitmap 同一道保险。
-            if (isBitmapDisplayedByAnyHolder(bitmap)) return@forEach
-            if (enhancedBitmapCache.contains(bitmap)) return@forEach
-            runCatching { bitmap.recycle() }
-        }
-    }
-
-    /** [bitmap] 是否正被任一已绑定 holder（含 view cache 里的 detached）作为显示位图（身份比较）。 */
-    private fun isBitmapDisplayedByAnyHolder(bitmap: Bitmap): Boolean {
-        for (holder in adapter.pageHoldersSnapshot()) {
-            if (holder.displayedBitmap() === bitmap) return true
-        }
-        return false
-    }
-
-    // Komiho (2027-01-02): P3 拆分 —— bitmapBytes / stripBytes / estimateRetainedResultBytes /
-    // enforceResultBudget / logPanelLedgerSnapshot 已接出到 WebtoonViewerLedger.kt（只搬不改逻辑）。
-
-    private fun cachedPanelBitmap(cache: LinkedHashMap<Int, Bitmap>, pageIndex: Int): Bitmap? =
-        synchronized(panelBitmapLock) {
-            if (!panelBitmapCacheOpen) return@synchronized null
-            val bitmap = cache.remove(pageIndex) ?: return@synchronized null
-            if (bitmap.isRecycled) return@synchronized null
-            cache[pageIndex] = bitmap
-            bitmap
-        }
-
-    private fun storePanelBitmap(
-        cache: LinkedHashMap<Int, Bitmap>,
-        pageIndex: Int,
-        bitmap: Bitmap,
-    ): Bitmap? {
-        var discard = false
-        synchronized(panelBitmapLock) {
-            if (!panelBitmapCacheOpen) {
-                discard = true
-            } else {
-                cache.remove(pageIndex)?.let { old ->
-                    if (old !== bitmap) releasePanelBitmap(old)
-                }
-                cache[pageIndex] = bitmap
-            }
-        }
-        if (discard) {
-            releasePanelBitmap(bitmap)
-            return null
-        }
-        return bitmap
-    }
-
-    private fun trimPanelBitmapCache(
-        cache: LinkedHashMap<Int, Bitmap>,
-        limit: Int,
-        keep: Set<Int>,
-    ) {
-        val evicted = ArrayList<Bitmap>()
-        synchronized(panelBitmapLock) {
-            val iterator = cache.entries.iterator()
-            while (cache.size > limit && iterator.hasNext()) {
-                val entry = iterator.next()
-                if (entry.key in keep) continue
-                iterator.remove()
-                evicted += entry.value
-            }
-        }
-        evicted.forEach { releasePanelBitmap(it) }
-    }
-
-    /** 当前分镜 + 前后各一个分镜涉及的页；窗口内不淘汰，避免来回翻格反复解码。 */
-    internal fun panelKeepPages(): Set<Int> {
-        val keep = HashSet<Int>()
-        for (delta in -1..1) {
-            panels.getOrNull(currentPanelIndex + delta)?.let { panel ->
-                for (slice in panel.slices) keep += slice.pageIndex
-            }
-        }
-        synchronized(panelBitmapLock) { keep.addAll(panelWantedPages) }
-        return keep
-    }
-
-    private fun trimPanelCachesForPanel(panel: WebtoonPanel) {
-        val keepPages = panelKeepPages()
-        trimPanelBitmapCache(panelRawCache, PANEL_RAW_CACHE_LIMIT, keepPages)
-        trimPanelBitmapCache(panelEnhancedCache, PANEL_ENHANCED_CACHE_LIMIT, keepPages)
-        evictRawForEnhancedPages()
-        enforceResultBudget()
-    }
-
-    /**
-     * 淘汰已有超分图的原图；跨页拼接分镜要等整组页都超分后才淘汰，
-     * 否则另一页仍是原图时会破坏页缝两侧的画质一致性。
-     */
-    private fun evictRawForEnhancedPages() {
-        val evicted = ArrayList<Bitmap>()
-        synchronized(panelBitmapLock) {
-            val iterator = panelRawCache.entries.iterator()
-            while (iterator.hasNext()) {
-                val entry = iterator.next()
-                val pageIndex = entry.key
-                if (panelEnhancedCache[pageIndex]?.isRecycled != false && !panelChunkCache.containsKey(pageIndex)) {
-                    continue
-                }
-                val blocked = panels.any { panel ->
-                    panel.slices.size > 1 &&
-                        panel.slices.any { it.pageIndex == pageIndex } &&
-                        panel.slices.any {
-                            panelEnhancedCache[it.pageIndex]?.isRecycled != false &&
-                                !panelChunkCache.containsKey(it.pageIndex)
-                        }
-                }
-                if (blocked) continue
-                iterator.remove()
-                evicted += entry.value
-            }
-        }
-        evicted.forEach { releasePanelBitmap(it) }
-    }
-
-    /** 后台预解前后相邻分镜的共享页位图，让前后翻格直接命中缓存、不闪“加载中”。 */
-    private fun prewarmAdjacentPanelPages(index: Int) {
-        if (!panelModeActive) return
-        val targets = buildList {
-            panels.getOrNull(index - 1)?.let { addAll(it.slices.map { slice -> slice.pageIndex }) }
-            panels.getOrNull(index + 1)?.let { addAll(it.slices.map { slice -> slice.pageIndex }) }
-        }.distinct()
-        if (targets.isEmpty()) return
-        val keep = panelKeepPages()
-        val missing = synchronized(panelBitmapLock) {
-            if (!panelBitmapCacheOpen) return
-            targets.filter {
-                !panelChunkCache.containsKey(it) && it !in panelEnhancedCache && it !in panelRawCache
-            }
-        }
-        if (missing.isEmpty()) return
-        scope.launch {
-            val crop = panelCropBorders()
-            val aggressive = panelCropAggressive()
-            val pageWidth = panelPageWidthPx()
-            for (pageIndex in missing) {
-                if (!panelModeActive) break
-                currentCoroutineContext().ensureActive()
-                val exists = synchronized(panelBitmapLock) {
-                    !panelBitmapCacheOpen ||
-                        panelChunkCache.containsKey(pageIndex) ||
-                        pageIndex in panelEnhancedCache ||
-                        pageIndex in panelRawCache
-                }
-                if (exists) continue
-                val page = panelPages.getOrNull(pageIndex) ?: continue
-                val bitmap = withIOContext {
-                    if (!ensurePageReady(page)) null
-                    else WebtoonPanelImageLoader.loadDisplayPage(page, crop, aggressive, pageWidth)
-                } ?: continue
-                if (storePanelBitmap(panelRawCache, pageIndex, bitmap) == null) continue
-                trimPanelBitmapCache(panelRawCache, PANEL_RAW_CACHE_LIMIT, keep)
-            }
-        }
-    }
-
-    private fun openPanelBitmapCache() {
-        cancelPanelEnhanceWorker()
-        // 退出分镜时交接给 holder、但尚未被取走的位图可直接复用，避免再次进入分镜时重解码。
-        // Komiho (2027-01-01): 复用位图按交接真值归槽（P0#2）—— 增强图进超分槽，不再全部
-        // 塞进原图槽（旧行为会把已增强页当原图再跑一次 NPU，白白降级画质）。
-        val reusable = ArrayList<Triple<Int, Bitmap, Boolean>>()
-        val old = ArrayList<Bitmap>()
-        synchronized(panelBitmapLock) {
-            // Komiho (2027-01-02): 退出时交接的块列表同样可复用（按当前页列表映射位置）。
-            val reusableStrips = ArrayList<Pair<Int, eu.kanade.tachiyomi.util.MihonSyEnhancer.StripChunks>>()
-            val stripPageIndexes = HashSet<Int>()
-            for ((page, strip) in panelHandoffStrips) {
-                val pageIndex = panelPages.indexOf(page)
-                if (pageIndex >= 0) {
-                    reusableStrips += pageIndex to strip
-                    stripPageIndexes += pageIndex
-                }
-            }
-            panelHandoffStrips.clear()
-            for ((pageIndex, strip) in reusableStrips) {
-                if (panelChunkCache.size > 16) panelChunkCache.clear()
-                panelChunkCache[pageIndex] = strip
-            }
-            for ((page, bitmap) in panelHandoffBitmaps.entries.toList()) {
-                val pageIndex = panelPages.indexOf(page)
-                // 该页已有块交接（增强终态）时，原图占位位图不再交接，避免重复占内存。
-                if (pageIndex >= 0 && !bitmap.isRecycled && pageIndex !in stripPageIndexes) {
-                    reusable += Triple(pageIndex, bitmap, page in panelHandoffEnhancedPages)
-                } else {
-                    releasePanelBitmap(bitmap)
-                }
-            }
-            panelHandoffBitmaps.clear()
-            panelHandoffEnhancedPages.clear()
-            old += panelRawCache.values
-            old += panelEnhancedCache.values
-            panelRawCache.clear()
-            panelEnhancedCache.clear()
-            for ((pageIndex, bitmap, enhanced) in reusable) {
-                if (enhanced) panelEnhancedCache[pageIndex] = bitmap
-                else panelRawCache[pageIndex] = bitmap
-            }
-            panelPendingPages.clear()
-            panelWantedPages.clear()
-            panelEnhanceInFlight = -1
-            panelBitmapCacheOpen = true
-        }
-        old.forEach { releasePanelBitmap(it) }
-        trimPanelBitmapCache(panelRawCache, PANEL_RAW_CACHE_LIMIT, emptySet())
-        trimPanelBitmapCache(panelEnhancedCache, PANEL_ENHANCED_CACHE_LIMIT, emptySet())
-        val signal = Channel<Unit>(Channel.CONFLATED)
-        panelEnhanceSignal = signal
-        val generation = panelWorkerGeneration
-        panelEnhanceJob = scope.launch { runPanelEnhanceWorker(signal, generation) }
-    }
-
-    private fun closePanelBitmapCache(handOffEnhanced: Boolean) {
-        cancelPanelEnhanceWorker()
-        // (pageIndex, bitmap, enhanced) —— Komiho (2027-01-01): 交接带上真值（P0#2）。
-        val transfer = ArrayList<Triple<Int, Bitmap, Boolean>>()
-        // Komiho (2027-01-02): 块列表交接 —— 分镜补算出的块不带整页图，单独按页交接给 holder。
-        val transferStrips = ArrayList<Pair<Int, eu.kanade.tachiyomi.util.MihonSyEnhancer.StripChunks>>()
-        val old = ArrayList<Bitmap>()
-        synchronized(panelBitmapLock) {
-            panelBitmapCacheOpen = false
-            if (handOffEnhanced) {
-                for ((pageIndex, strip) in panelChunkCache) {
-                    transferStrips += pageIndex to strip
-                }
-            }
-            panelChunkCache.clear()
-            panelPendingPages.clear()
-            panelWantedPages.clear()
-            panelEnhanceInFlight = -1
-            val stripPages = transferStrips.mapTo(HashSet()) { it.first }
-            val enhancedPages = HashSet<Int>()
-            if (handOffEnhanced) {
-                for ((pageIndex, bitmap) in panelEnhancedCache) {
-                    // 该页已有块交接（增强终态）时不再交接整页位图，避免重复占内存。
-                    if (!bitmap.isRecycled && pageIndex !in stripPages) {
-                        enhancedPages += pageIndex
-                        transfer += Triple(pageIndex, bitmap, true)
-                    } else {
-                        old += bitmap
-                    }
-                }
-                for ((pageIndex, bitmap) in panelRawCache) {
-                    // 该页已有超分图就用超分图；没有超分图时原图也一并交接，避免退出后重新解码。
-                    // Komiho (2027-01-02): 但「待增强且当前还没增强结果」的页不要把原图占位
-                    // 当作终态交接给 holder —— 否则 holder 会把原图当终态显示，永远不再跑 NPU。
-                    val page = panelPages.getOrNull(pageIndex)
-                    val rawIsFinal = page != null &&
-                        !shouldUseCoilEnhance(page, panelCropAggressive())
-                    if (pageIndex !in enhancedPages && pageIndex !in stripPages &&
-                        !bitmap.isRecycled && rawIsFinal
-                    ) {
-                        transfer += Triple(pageIndex, bitmap, false)
-                    } else {
-                        old += bitmap
-                    }
-                }
-            } else {
-                old += panelEnhancedCache.values
-                old += panelRawCache.values
-            }
-            panelEnhancedCache.clear()
-            panelRawCache.clear()
-        }
-        old.forEach { releasePanelBitmap(it) }
-        synchronized(panelBitmapLock) {
-            if (handOffEnhanced) {
-                for ((pageIndex, bitmap, enhanced) in transfer) {
-                    val page = panelPages.getOrNull(pageIndex)
-                    if (page == null) {
-                        releasePanelBitmap(bitmap)
-                    } else {
-                        if (!panelHandoffBitmaps.containsKey(page) &&
-                            panelHandoffBitmaps.size >= PANEL_ADOPT_MAX_PAGES
-                        ) {
-                            panelHandoffBitmaps.keys.firstOrNull()?.let { victim ->
-                                panelHandoffBitmaps.remove(victim)?.let { old ->
-                                    releasePanelBitmap(old)
-                                }
-                                panelHandoffEnhancedPages.remove(victim)
-                            }
-                        }
-                        panelHandoffBitmaps.remove(page)?.let { releasePanelBitmap(it) }
-                        panelHandoffBitmaps[page] = bitmap
-                        // Komiho (2027-01-01): 真值与位图同生命周期，take 时一并交给 holder。
-                        if (enhanced) panelHandoffEnhancedPages += page
-                        else panelHandoffEnhancedPages -= page
-                    }
-                }
-            } else {
-                val stale = panelHandoffBitmaps.values.toList()
-                panelHandoffBitmaps.clear()
-                panelHandoffEnhancedPages.clear()
-                panelHandoffStrips.clear()
-                stale.forEach { releasePanelBitmap(it) }
-            }
-            if (handOffEnhanced) {
-                for ((pageIndex, strip) in transferStrips) {
-                    val page = panelPages.getOrNull(pageIndex) ?: continue
-                    putPanelHandoffStrip(page, strip)
-                }
-            }
-            holderSharedBitmaps.clear()
-        }
-    }
-
-    private fun cancelPanelEnhanceWorker() {
-        panelWorkerGeneration++
-        val signal = panelEnhanceSignal
-        panelEnhanceSignal = null
-        panelEnhanceJob = null
-        // Komiho (2027-01-02): 不取消在途 worker job —— 正在跑的 decode 会继续收尾，结果由
-        // enhancePanelPage 收编或转入 handoff；job 收到关闭的 signal / 看到 !panelModeActive 自行退出。
-        // 取消 job 会把已经跑完的推理结果丢掉，退出/重进后再对同一页重跑一遍 NPU。
-        signal?.close()
-    }
 
     /**
      * Komiho (2027-01-01): 交接位图带上「真增强过」标记（P0#2），holder 据此维护显示来源真值。
      */
     data class PanelHandoffBitmap(val bitmap: Bitmap, val enhanced: Boolean)
-
-    fun takePanelHandoffBitmap(page: ReaderPage): PanelHandoffBitmap? {
-        val enhanced = synchronized(panelBitmapLock) { panelHandoffEnhancedPages.remove(page) }
-        val bitmap = panelHandoffBitmaps.remove(page) ?: return null
-        return bitmap.takeIf { !it.isRecycled }?.let { PanelHandoffBitmap(it, enhanced) }
-    }
-
-    /**
-     * Komiho (2027-01-02): 取分镜交接的块列表（holder 退出分镜后直接分块显示，不再跑 NPU）。
-     * 不在这里移除条目 —— 日志 130410 实证退出分镜布局重绑期间同一页会被多个 holder 先后绑定，
-     * 首次取走后再绑定就没有兜底（分块页也不进 ebc），只能重跑 5 段推理。条目改由这些路径清理：
-     * 下次进分镜收编（openPanelBitmapCache / adoptPanelHandoffForPage）、预算超限裁剪、成像设置重建
-     * 或 destroy。
-     */
-    fun peekPanelHandoffStrip(page: ReaderPage): eu.kanade.tachiyomi.util.MihonSyEnhancer.StripChunks? =
-        panelHandoffStrips[page]
 
     private fun pauseHoldersForPanelMode() {
         // Komiho (2027-01-01): 收编范围从「挂载子 view」扩到 adapter 登记的全部已绑定 holder
@@ -3362,22 +2057,22 @@ private const val EASE_OUT_DURATION_MAX_MS = 2000L
 private const val DOUBLE_TAP_ROLLBACK_WINDOW_MS = 350L
 
 /** 条漫分镜按需加载相邻页的等待上限，避免网络/解码异常时永远停在“加载中”。 */
-private const val PANEL_PAGE_LOAD_TIMEOUT_MS = 15_000L
+internal const val PANEL_PAGE_LOAD_TIMEOUT_MS = 15_000L
 /** 分镜缺页导致无法绘制时的重试次数与间隔。 */
 private const val PANEL_LOAD_MAX_RETRIES = 3
 private const val PANEL_LOAD_RETRY_DELAY_MS = 400L
 
 /** 分镜模式内复用的超分页缓存数：每页位图在超分后就地替换原图，只占一份内存。 */
-private const val PANEL_ENHANCED_CACHE_LIMIT = 3
+internal const val PANEL_ENHANCED_CACHE_LIMIT = 3
 
 // Komiho (2027-01-02): P3 拆分 —— PANEL_RESULT_BUDGET_BYTES / PANEL_EBC_MIN_BYTES 已移到
 // WebtoonViewerLedger.kt（与字节账本/预算扩展函数同文件）。
 
 /** 分镜模式内共享页位图缓存数：直接复用 holder 已解码位图，避免重复解码与重复占用。 */
-private const val PANEL_RAW_CACHE_LIMIT = 3
+internal const val PANEL_RAW_CACHE_LIMIT = 3
 
 /** Komiho (2027-01-01): 进门收编上限（挂载优先），防 detached holder 位图把进场峰值拉爆。 */
-private const val PANEL_ADOPT_MAX_PAGES = 8
+internal const val PANEL_ADOPT_MAX_PAGES = 8
 
 /** Komiho (2027-01-01): 停稳补算在连点窗口内的重排间隔（ms，与 Pager 停稳补算同量级）。 */
 private const val SETTLE_REENHANCE_DELAY_MS = 150L
@@ -3390,9 +2085,9 @@ private const val PANEL_ENTER_WAIT_DELAY_MS = 32L
 /** 条漫分镜「平移 / 覆盖」切换动画时长，与页漫点击翻页一致。 */
 private const val PANEL_TURN_DURATION_MS = 400
 /** 跨页拼接缝处清理空白残边的通道阈值（浅色/深色背景都支持）。 */
-private const val PANEL_SEAM_WHITE_CHANNEL = 200
-private const val PANEL_SEAM_BLACK_CHANNEL = 55
+internal const val PANEL_SEAM_WHITE_CHANNEL = 200
+internal const val PANEL_SEAM_BLACK_CHANNEL = 55
 /** 跨页拼接缝处空白行的像素占比阈值（必须几乎整行无墨迹，避免误裁气泡/线稿稀疏像素行）。 */
-private const val PANEL_SEAM_WHITE_RATIO = 0.999f
+internal const val PANEL_SEAM_WHITE_RATIO = 0.999f
 /** 跨页拼接缝每条边最多向内裁掉的预览图行数，防止误裁主体内容。 */
-private const val PANEL_SEAM_TRIM_MAX_PREVIEW_ROWS = 3
+internal const val PANEL_SEAM_TRIM_MAX_PREVIEW_ROWS = 3
