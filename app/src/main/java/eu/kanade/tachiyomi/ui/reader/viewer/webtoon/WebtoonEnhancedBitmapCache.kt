@@ -177,32 +177,6 @@ class WebtoonEnhancedBitmapCache(
         out
     }
 
-    /**
-     * Komiho (2027-01-01): P1#7 —— 系统内存压力响应（ComponentCallbacks2.onTrimMemory 转入）。
-     * RUNNING_LOW(10) 及以上直接清空；RUNNING_MODERATE(5) 砍到一半预算。
-     * 缓存条目可重建（代价一次解码+增强），不参与存活竞争。
-     */
-    fun onTrimMemory(level: Int) {
-        synchronized(lock) {
-            when {
-                level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW -> {
-                    map.clear()
-                    bytes = 0L
-                }
-                level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_MODERATE -> {
-                    val target = budgetBytes / 2
-                    val iterator = map.entries.iterator()
-                    while (bytes > target && iterator.hasNext()) {
-                        val entry = iterator.next()
-                        iterator.remove()
-                        bytes -= entry.value.size
-                        evictions++
-                    }
-                }
-            }
-        }
-    }
-
     /** 供 DiagLog 观测的一行统计。 */
     fun stats(): String = synchronized(lock) {
         "ebc=${map.size}/${bytes}B hits=$hits misses=$misses evict=$evictions"

@@ -865,12 +865,6 @@ class ReaderActivity : BaseActivity() {
         readingModeToast?.cancel()
     }
 
-    override fun onTrimMemory(level: Int) {
-        super.onTrimMemory(level)
-        // Komiho (2027-01-01): P1#7 —— 系统内存压力时收缩条漫增强缓存（可重建，不参与存活竞争）。
-        (viewModel.state.value.viewer as? WebtoonViewer)?.onTrimMemory(level)
-    }
-
     override fun onPause() {
         lifecycleScope.launchNonCancellable {
             viewModel.updateHistory()

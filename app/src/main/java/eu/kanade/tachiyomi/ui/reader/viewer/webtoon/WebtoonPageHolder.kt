@@ -428,7 +428,7 @@ class WebtoonPageHolder(
         progressIndicator.setProgress(0)
 
         // Komiho (2027-01-02): 分镜退出时交接的块列表：直接分块显示，不再重复解码/增强。
-        viewer.takePanelHandoffStrip(currentPage)?.let { strip ->
+        viewer.peekPanelHandoffStrip(currentPage)?.let { strip ->
             displayedEnhancedOverride = true
             withUIContext {
                 frame.pageIndex = currentPage.index

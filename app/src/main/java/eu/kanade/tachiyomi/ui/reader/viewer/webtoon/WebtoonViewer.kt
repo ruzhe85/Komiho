@@ -186,22 +186,6 @@ class WebtoonViewer(
     /** Komiho (2027-01-01): P1#4 增强结果缓存（跨 holder 重绑复用，免重解码+重增强）。 */
     val enhancedBitmapCache = WebtoonEnhancedBitmapCache()
 
-    /** Komiho (2027-01-02): P1#7 内存压力响应 —— 由 ReaderActivity.onTrimMemory 转发。 */
-    fun onTrimMemory(level: Int) {
-        val before = estimateRetainedResultBytes()
-        enhancedBitmapCache.onTrimMemory(level)
-        if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
-            // Komiho (2027-01-02): P4 —— 分镜侧缓存/handoff 与已有 holder 退缓存一起响应压力。
-            trimPanelCachesForMemoryPressure()
-            if (viewCacheSize > 0) applyViewCacheSize(0)
-            eu.kanade.tachiyomi.diagnostic.DiagLog.d(
-                "MemoryTrim",
-                "level=$level before=${before}B after=${estimateRetainedResultBytes()}B " +
-                    "ebc=${enhancedBitmapCache.stats()} budget=${PANEL_RESULT_BUDGET_BYTES}B viewCache=$viewCacheSize",
-            )
-        }
-    }
-
     /** Komiho (2027-01-02): P4 —— holder 正常解码/增强结果落地后触发一次常驻结果预算核对。 */
     fun onHolderResultReady() {
         if (!panelModeActive) enforceResultBudget()
@@ -2360,37 +2344,6 @@ class WebtoonViewer(
         }
     }
 
-    /** Komiho (2027-01-02): P4 —— 内存压力：清掉当前分镜 keep 集之外的分镜缓存与全部 handoff。 */
-    private fun trimPanelCachesForMemoryPressure() {
-        val keep: Set<Int> = if (panelModeActive && currentPanelIndex >= 0) panelKeepPages() else emptySet()
-        val stripPages = synchronized(panelBitmapLock) { panelHandoffStrips.keys.toList() }
-        for (page in stripPages) {
-            if (panelPages.indexOf(page) !in keep) {
-                synchronized(panelBitmapLock) { panelHandoffStrips.remove(page) }
-            }
-        }
-        val handoffBitmaps = synchronized(panelBitmapLock) {
-            panelHandoffBitmaps.entries.map { it.key to it.value }
-        }
-        for ((page, bitmap) in handoffBitmaps) {
-            if (panelPages.indexOf(page) in keep) continue
-            synchronized(panelBitmapLock) {
-                panelHandoffBitmaps.remove(page)
-                panelHandoffEnhancedPages.remove(page)
-            }
-            releasePanelBitmap(bitmap)
-        }
-        synchronized(panelBitmapLock) {
-            if (keep.isEmpty()) {
-                panelChunkCache.clear()
-            } else {
-                panelChunkCache.keys.retainAll(keep)
-            }
-        }
-        trimPanelBitmapCache(panelRawCache, 0, keep)
-        trimPanelBitmapCache(panelEnhancedCache, 0, keep)
-    }
-
     /** Komiho (2027-01-01): 基线测量 —— 分镜位图账本快照 + 进程内存一行快照（全部走 DiagLog）。 */
     private fun logPanelLedgerSnapshot(where: String) {
         val summary = synchronized(panelBitmapLock) {
@@ -2723,9 +2676,15 @@ class WebtoonViewer(
         return bitmap.takeIf { !it.isRecycled }?.let { PanelHandoffBitmap(it, enhanced) }
     }
 
-    /** Komiho (2027-01-02): 取走分镜交接的块列表（holder 退出分镜后直接分块显示，不再跑 NPU）。 */
-    fun takePanelHandoffStrip(page: ReaderPage): eu.kanade.tachiyomi.util.MihonSyEnhancer.StripChunks? =
-        panelHandoffStrips.remove(page)
+    /**
+     * Komiho (2027-01-02): 取分镜交接的块列表（holder 退出分镜后直接分块显示，不再跑 NPU）。
+     * 不在这里移除条目 —— 日志 130410 实证退出分镜布局重绑期间同一页会被多个 holder 先后绑定，
+     * 首次取走后再绑定就没有兜底（分块页也不进 ebc），只能重跑 5 段推理。条目改由这些路径清理：
+     * 下次进分镜收编（openPanelBitmapCache / adoptPanelHandoffForPage）、预算超限裁剪、成像设置重建
+     * 或 destroy。
+     */
+    fun peekPanelHandoffStrip(page: ReaderPage): eu.kanade.tachiyomi.util.MihonSyEnhancer.StripChunks? =
+        panelHandoffStrips[page]
 
     private fun pauseHoldersForPanelMode() {
         // Komiho (2027-01-01): 收编范围从「挂载子 view」扩到 adapter 登记的全部已绑定 holder
@@ -3539,6 +3498,13 @@ class WebtoonViewer(
 
     /** 真正重建适配器：销毁并重建所有可见 holder，按最新图像设置重解码。 */
     private fun rebuildAdapter() {
+        // Komiho (2027-01-02): 成像设置变化后旧分镜交接结果不再适用（裁边/倍率可能已变），
+        // 清掉引用；否则重绑 holder 时会显示旧设置下的分块/整页结果。
+        synchronized(panelBitmapLock) {
+            panelHandoffStrips.clear()
+            panelHandoffBitmaps.clear()
+            panelHandoffEnhancedPages.clear()
+        }
         // 强制重建适配器（与 pager 的 pager.adapter = adapter 同款）：销毁并重建所有可见
         // WebtoonPageHolder，重新走加载链并按最新增强设置重解码，保证切换增强实时生效。
         // 重设 adapter 会清空滚动位置，故先记下首可见项与像素偏移，重建后再还原，避免跳页。
