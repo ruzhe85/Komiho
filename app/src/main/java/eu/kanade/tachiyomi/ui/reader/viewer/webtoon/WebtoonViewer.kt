@@ -131,8 +131,8 @@ class WebtoonViewer(
     private var panelExtending = false
     private var pendingPanelStep = 0
     internal val panelPages = ArrayList<ReaderPage>()
-    private val panelChapterBreaks = HashSet<Int>()
-    private var panelPreloadRequestedChapter: ReaderChapter? = null
+    internal val panelChapterBreaks = HashSet<Int>()
+    internal var panelPreloadRequestedChapter: ReaderChapter? = null
     internal var panelTransitionPage: PanelTransitionPageState? = null
     private var panelSessionId = 0L
     internal val panelProfiles = HashMap<Int, WebtoonPanelDetector.PageProfile>()
@@ -140,8 +140,8 @@ class WebtoonViewer(
     /** Komiho (2027-01-01): P1#6 profile 跨会话保留的条件键（页列表身份 + 裁边设置）。 */
     private var panelProfilesPageList: List<ReaderPage>? = null
     private var panelProfilesCropKey: String? = null
-    private var panelRangeStart = 0
-    private var panelRangeEnd = -1
+    internal var panelRangeStart = 0
+    internal var panelRangeEnd = -1
     internal var panels: List<WebtoonPanel> = emptyList()
     internal var currentPanelIndex = -1
     internal val panelBitmapLock = Any()
@@ -175,7 +175,7 @@ class WebtoonViewer(
     internal var panelTransitionActive = false
     /** 退出分镜时记住的分镜标识与格内滚动，供再次进入时回到同一位置。 */
     private var lastPanelAnchor: PanelAnchorState? = null
-    private var pendingPanelScrollY: Float? = null
+    internal var pendingPanelScrollY: Float? = null
     private var panelLoadRetries = 0
     internal val panelDeferredRecycles = ArrayList<Bitmap>()
 
@@ -252,7 +252,7 @@ class WebtoonViewer(
     /**
      * Distance to scroll when the user taps on one side of the recycler view.
      */
-    private var scrollDistance = computeTapScrollDistance()
+    internal var scrollDistance = computeTapScrollDistance()
 
     /**
      * MihonSY: computes the tap-scroll distance from the configured fraction.
@@ -280,74 +280,6 @@ class WebtoonViewer(
     }
 
     /**
-     * Komiho: apply the webtoon prefetch depth to the layout manager's extra
-     * layout space. extraLayoutSpace = one tap-scroll distance multiplied by the
-     * user's prefetch depth (1 = original ~1-screen behaviour, up to 4 screens).
-     * Larger depth pre-binds more pages so NPU enhancement finishes before they
-     * scroll into view, eliminating the black flash on arrival.
-     */
-    private fun applyWebtoonPrefetch() {
-        layoutManager.extraLayoutSpace = scrollDistance * config.webtoonPrefetchDepth
-    }
-
-    /** 分镜检测窗口按「屏高」跟随预取深度，与 applyWebtoonPrefetch() 同源。 */
-    private fun panelPrefetchScreens(): Float {
-        val readerHeight = (recycler.height.takeIf { it > 0 }
-            ?: activity.resources.displayMetrics.heightPixels).coerceAtLeast(1)
-        return scrollDistance.toFloat() * config.webtoonPrefetchDepth / readerHeight
-    }
-
-    /** 单页约占几屏；未载入 profile 时保守按 1 屏。 */
-    private fun pageScreens(index: Int): Float {
-        val profile = panelProfiles[index] ?: return 1f
-        val readerHeight = (recycler.height.takeIf { it > 0 }
-            ?: activity.resources.displayMetrics.heightPixels).coerceAtLeast(1)
-        val heightPx = panelPageWidthPx().toFloat() * profile.height /
-            WebtoonPanelDetector.PREVIEW_WIDTH
-        return (heightPx / readerHeight).coerceIn(0.2f, 10f)
-    }
-
-    /** 以 [anchor] 为中心按累计页高向两侧扩到 [targetScreens]，返回含 end 的闭区间。 */
-    private fun panelRangeByScreens(anchor: Int, targetScreens: Float): Pair<Int, Int> {
-        val last = panelPages.lastIndex.coerceAtLeast(0)
-        val center = anchor.coerceIn(0, last)
-        var start = center
-        var back = 0f
-        while (start > 0 && back < targetScreens) {
-            start--
-            back += pageScreens(start)
-        }
-        var end = center
-        var forward = 0f
-        while (end < last && forward < targetScreens) {
-            end++
-            forward += pageScreens(end)
-        }
-        return start to end
-    }
-
-    /** 从现有窗口边缘继续按累计页高扩展 [targetScreens]。 */
-    private fun extendPanelRangeByScreens(forward: Boolean, targetScreens: Float): Pair<Int, Int> {
-        val last = panelPages.lastIndex.coerceAtLeast(0)
-        var start = panelRangeStart
-        var end = panelRangeEnd
-        if (forward) {
-            var acc = 0f
-            while (end < last && acc < targetScreens) {
-                end++
-                acc += pageScreens(end)
-            }
-        } else {
-            var acc = 0f
-            while (start > 0 && acc < targetScreens) {
-                start--
-                acc += pageScreens(start)
-            }
-        }
-        return start to end
-    }
-
-    /**
      * MihonSY: animator driving the tap-scroll. A ValueAnimator that steps the
      * recycler by a fixed per-frame delta gives a perfectly constant-speed scroll
      * (like ComicScreen) and avoids the janky ViewFlinger/OverScroller path of
@@ -362,9 +294,13 @@ class WebtoonViewer(
     private var flipRollbackAt = 0L
 
     /**
-     * Layout manager of the recycler view.
+     * Komiho: apply the webtoon prefetch depth to the layout manager's extra
+     * layout space. extraLayoutSpace = one tap-scroll distance multiplied by the
+     * user's prefetch depth (1 = original ~1-screen behaviour, up to 4 screens).
+     * Larger depth pre-binds more pages so NPU enhancement finishes before they
+     * scroll into view, eliminating the black flash on arrival.
      */
-    private val layoutManager = WebtoonLayoutManager(activity, scrollDistance * config.webtoonPrefetchDepth)
+    internal val layoutManager = WebtoonLayoutManager(activity, scrollDistance * config.webtoonPrefetchDepth)
 
     /**
      * Adapter of the recycler view.
@@ -660,58 +596,6 @@ class WebtoonViewer(
     // region Komiho: 条漫分镜模式
 
 
-    private fun panelNextChapterAfter(lastChapter: ReaderChapter): ReaderChapter? {
-        val chapters = activity.viewModel.state.value.viewerChapters ?: return null
-        val candidate = when {
-            chapters.currChapter === lastChapter -> chapters.nextChapter
-            chapters.prevChapter === lastChapter -> chapters.currChapter
-            else -> chapters.nextChapter
-        }
-        return candidate?.takeIf { it !== lastChapter }
-    }
-
-    private fun appendPanelChapter(chapterPages: List<ReaderPage>, allowPrefetch: Boolean): Boolean {
-        if (chapterPages.isEmpty() || panelPages.isEmpty()) return false
-        val chapter = chapterPages.first().chapter
-        if (panelPages.any { it.chapter === chapter }) return false
-        panelChapterBreaks += panelPages.size
-        panelPages.addAll(chapterPages)
-        if (panelPreloadRequestedChapter === chapter) panelPreloadRequestedChapter = null
-        if (allowPrefetch && panelModeActive) {
-            maybePrefetchPanelRange()
-        }
-        return true
-    }
-
-    private fun appendLoadedNextPanelChapters(allowPrefetch: Boolean) {
-        if (!panelModeActive || panelPages.isEmpty()) return
-        val lastChapter = panelPages.last().chapter
-        val next = panelNextChapterAfter(lastChapter) ?: return
-        if (panelPages.any { it.chapter === next }) return
-        val pages = next.pages ?: return
-        appendPanelChapter(pages, allowPrefetch)
-    }
-
-    /** 接近当前已加载章节末尾时预加载下一话，实现分镜模式下的无缝续章。 */
-    private fun maybePreloadNextPanelChapter() {
-        if (!panelModeActive || panelPages.isEmpty()) return
-        val lastChapter = panelPages.last().chapter
-        val next = panelNextChapterAfter(lastChapter) ?: return
-        if (panelPages.any { it.chapter === next }) return
-        next.pages?.let { pages ->
-            appendPanelChapter(pages, allowPrefetch = true)
-            return
-        }
-        val panel = panels.getOrNull(currentPanelIndex) ?: return
-        val lastSlicePage = panel.slices.lastOrNull()?.pageIndex ?: return
-        val chapterEndIndex = panelPages.indexOfLast { it.chapter === lastChapter }
-        val nearEnd = lastSlicePage >= chapterEndIndex - 1 ||
-            panelRangeEnd >= chapterEndIndex - 1
-        if (!nearEnd) return
-        if (panelPreloadRequestedChapter === next) return
-        panelPreloadRequestedChapter = next
-        activity.requestPreloadChapter(next)
-    }
 
     private data class ViewportPageAnchor(
         val page: ReaderPage,
@@ -1058,64 +942,6 @@ class WebtoonViewer(
         maybePrefetchPanelRange()
     }
 
-    private fun applyPendingPanelScrollY() {
-        pendingPanelScrollY?.let { scrollY ->
-            pendingPanelScrollY = null
-            panelOverlay.restoreScrollY(scrollY)
-        }
-    }
-
-    /** 条漫分镜动画独立于标准条漫：平移/覆盖复用页漫 400ms 缓动，缓出沿用条漫缓出曲线。 */
-    private fun panelSwitchAnimationSpec(): Pair<Int, Int> {
-        val style = config.webtoonPanelAnimationStyle
-        if (style == 0 || EinkMotion.isAnimationOff) return 0 to style
-        val duration = if (style == ReaderPreferences.WEBTOON_PANEL_ANIMATION_EASE_OUT) {
-            computeEaseOutDuration(panelOverlay.height.coerceAtLeast(1))
-        } else {
-            PANEL_TURN_DURATION_MS
-        }
-        return duration to style
-    }
-
-    private fun shouldShowPanelChapterTransition(
-        oldChapter: ReaderChapter,
-        newChapter: ReaderChapter,
-        forward: Boolean,
-    ): Boolean {
-        if (config.alwaysShowChapterTransition) return true
-        val gap = if (forward) {
-            calculateChapterGap(newChapter, oldChapter)
-        } else {
-            calculateChapterGap(oldChapter, newChapter)
-        }
-        return gap > 0
-    }
-
-    private fun buildPanelTransitionContent(transition: ChapterTransition): WebtoonPanelTransitionContent {
-        val from = transition.from
-        val to = transition.to
-        val noNext = activity.stringResource(MR.strings.transition_no_next)
-        val noPrevious = activity.stringResource(MR.strings.transition_no_previous)
-        return when (transition) {
-            is ChapterTransition.Next -> WebtoonPanelTransitionContent(
-                topHeader = activity.stringResource(MR.strings.transition_finished),
-                topTitle = from.chapter.name,
-                topScanlator = from.chapter.scanlator,
-                bottomHeader = activity.stringResource(MR.strings.transition_next),
-                bottomTitle = to?.chapter?.name ?: noNext,
-                bottomScanlator = to?.chapter?.scanlator,
-            )
-            is ChapterTransition.Prev -> WebtoonPanelTransitionContent(
-                topHeader = activity.stringResource(MR.strings.transition_previous),
-                topTitle = to?.chapter?.name ?: noPrevious,
-                topScanlator = to?.chapter?.scanlator,
-                bottomHeader = activity.stringResource(MR.strings.transition_current),
-                bottomTitle = from.chapter.name,
-                bottomScanlator = from.chapter.scanlator,
-            )
-        }
-    }
-
     internal fun notifyPanelPageLoaded(panel: WebtoonPanel) {
         panelPages.getOrNull(panel.startPageIndex)?.let { activity.onPageLoaded(it) }
     }
@@ -1167,109 +993,6 @@ class WebtoonViewer(
      */
     data class PanelHandoffBitmap(val bitmap: Bitmap, val enhanced: Boolean)
 
-    private fun pauseHoldersForPanelMode() {
-        // Komiho (2027-01-01): 收编范围从「挂载子 view」扩到 adapter 登记的全部已绑定 holder
-        // （含 view cache 里 detached 的）—— 它们手里的现成增强位图以前不会被收编，进入分镜
-        // 后在 cache 里查无此页，worker 只能重算（基线日志实证 page 12 曾因 holder 滑出屏幕
-        // 在 13:02:14 被重算）。detached holder 同样要 suspend，避免在途 Coil 请求抢占分镜。
-        // 收编上限 [PANEL_ADOPT_MAX_PAGES] 张（挂载优先）：detached 最多 8 个，全收编最坏
-        // ~13 张 × 22.5MB ≈ 290MB 会把进场瞬时峰值抬高；8 张与进入后 keep 集量级一致。
-        val attached = ArrayList<WebtoonPageHolder>()
-        for (i in 0 until recycler.childCount) {
-            val child = recycler.getChildAt(i) ?: continue
-            (recycler.getChildViewHolder(child) as? WebtoonPageHolder)?.let { attached += it }
-        }
-        val attachedSet = attached.toHashSet()
-        val holders = attached + adapter.pageHoldersSnapshot().filter { it !in attachedSet }
-        var filed = 0
-        for (holder in holders) {
-            val page = holder.boundPage()
-            // Komiho (2027-01-02): 分镜缓存键一律是「在 panelPages 里的位置」（= 检测/切片
-            // 用的 pageIndex），多话追加时 page.index 会从 0 重排，不能用它当键。
-            val pageIndex = page?.let { panelPages.indexOf(it) } ?: -1
-            // Komiho (2027-01-02): 进入分镜不取消 holder 在途解码 —— 取消会让同一页在分镜里
-            // 重跑一遍 NPU。仍在解码的页等其完成回调 onHolderDecodeCompletedDuringPanel 收编。
-            if (holder.isChunkDisplay()) {
-                val strip = holder.panelStrip()
-                if (pageIndex >= 0 && strip != null) {
-                    synchronized(panelBitmapLock) {
-                        if (panelChunkCache.size > 16) panelChunkCache.clear()
-                        panelChunkCache[pageIndex] = strip
-                    }
-                    if (panelEnhanceStatusEnabled()) panelEnhanceStatusByPage[pageIndex] = "OK"
-                }
-                continue
-            }
-            val bitmap = holder.displayedBitmap()
-            if (pageIndex < 0 || bitmap == null) continue
-            if (filed >= PANEL_ADOPT_MAX_PAGES) continue
-            filed++
-            // 直接复用 holder 已解码/已增强的位图：同一页只留一份内存，不再重新解码。
-            // Komiho (2027-01-01): P0#2 —— 「是否终态图」改用 holder 显示位图的真实来源
-            // （Coil 成功回调 / 分镜交接 / PDF 增强），不再按偏好猜。AI 失败保持原图的页
-            // 以前会被误标进超分槽，导致状态误报、真原图被 evictRawForEnhancedPages 淘汰。
-            val enhanced = holder.isDisplayingFinalBitmap()
-            synchronized(panelBitmapLock) {
-                holderSharedBitmaps += bitmap
-                val target = if (enhanced) panelEnhancedCache else panelRawCache
-                target.put(pageIndex, bitmap)?.let { old ->
-                    if (old !== bitmap) releasePanelBitmap(old)
-                }
-            }
-            eu.kanade.tachiyomi.diagnostic.DiagLog.d(
-                "PanelBitmapGuard",
-                "adopt page=${page?.index ?: pageIndex} enhanced=$enhanced ${bitmap.width}x${bitmap.height}",
-            )
-        }
-    }
-
-    /** 退出分镜前补齐当前在屏页的位图，避免位置恢复后新露出的页再跑一次 NPU。 */
-    private fun collectVisibleHolderBitmapsForExit() {
-        // Komiho (2027-01-01): 退出补齐只扫挂载子 view（在屏页）—— detached 位图不拉进 handoff，
-        // 避免退出瞬间 handoff 膨胀（最多可到十余张 × 22.5MB）。进门收编另有上限。
-        for (i in 0 until recycler.childCount) {
-            val child = recycler.getChildAt(i) ?: continue
-            val holder = recycler.getChildViewHolder(child) as? WebtoonPageHolder ?: continue
-            // Komiho (2027-01-02): P1#5-P2 —— 分块显示的页不进退出补齐（同收编跳过）。
-            if (holder.isChunkDisplay()) continue
-            val page = holder.boundPage() ?: continue
-            // Komiho (2027-01-02): 与 pauseHoldersForPanelMode 同键 —— panelPages 内位置。
-            val pageIndex = panelPages.indexOf(page)
-            if (pageIndex < 0) continue
-            val bitmap = holder.displayedBitmap()?.takeIf { !it.isRecycled } ?: continue
-            // Komiho (2027-01-01): 与 pauseHoldersForPanelMode 同口径 —— 用显示位图的真实来源
-            // 决定进超分槽还是原图槽（P0#2），增强图不再被误存进原图槽。
-            val enhanced = holder.isDisplayingFinalBitmap()
-            synchronized(panelBitmapLock) {
-                holderSharedBitmaps += bitmap
-                if (enhanced) {
-                    panelRawCache.remove(pageIndex)?.let { stale ->
-                        if (stale !== bitmap) releasePanelBitmap(stale)
-                    }
-                    // 缓存镜像 holder 当前显示图：覆盖旧值时回收被换下的那张（身份相同则跳过）。
-                    panelEnhancedCache.put(pageIndex, bitmap)?.let { old ->
-                        if (old !== bitmap) releasePanelBitmap(old)
-                    }
-                } else if (!panelEnhancedCache.containsKey(pageIndex)) {
-                    panelRawCache.put(pageIndex, bitmap)?.let { old ->
-                        if (old !== bitmap) releasePanelBitmap(old)
-                    }
-                }
-            }
-        }
-    }
-
-    private fun refreshVisibleHoldersAfterPanelMode() {
-        for (i in 0 until recycler.childCount) {
-            val child = recycler.getChildAt(i) ?: continue
-            val holder = recycler.getChildViewHolder(child) as? WebtoonPageHolder ?: continue
-            val page = holder.boundPage()
-            val hasHandoff = page != null &&
-                (panelHandoffBitmaps.containsKey(page) || panelHandoffStrips.containsKey(page))
-            holder.refreshAfterPanelMode(force = hasHandoff)
-        }
-    }
-
     private data class PanelExitAnchor(
         val page: ReaderPage,
         val topFraction: Float,
@@ -1285,7 +1008,7 @@ class WebtoonViewer(
     )
 
     /** 仅当 ViewHolder 当前绑定的确实是目标页时才采用其真实高度，避免 adapter 变化后取到旧页高度。 */
-    private fun exactBoundPageHeight(page: ReaderPage): Int? {
+    internal fun exactBoundPageHeight(page: ReaderPage): Int? {
         val position = adapter.items.indexOf(page)
         if (position < 0) return null
         val child = layoutManager.findViewByPosition(position) ?: return null
@@ -1502,7 +1225,7 @@ class WebtoonViewer(
      * 分镜范围边缘的分镜可能还没看到相邻页而被误判成独立的半页：
      * 在接近范围首尾时按预取深度对应的屏数提前扩展，保证翻到边界前已合并成完整分镜。
      */
-    private fun maybePrefetchPanelRange() {
+    internal fun maybePrefetchPanelRange() {
         if (!panelModeActive || panelExtending || panels.isEmpty()) return
         maybePreloadNextPanelChapter()
         val edgePanels = 1.coerceAtLeast(panels.size / 4)
@@ -2077,10 +1800,11 @@ internal const val PANEL_ADOPT_MAX_PAGES = 8
 /**
  * Komiho (2027-01-02): 退出分镜 handoff 上限（块列表 / 整页位图各按此限）。日志 163002 ——
  * 原先与进门收编共用 8：反复进出分镜时 handoff 会跨会话累积到 7~8 页（1.6~1.85GB），叠上
- * view cache 5 页与新解码页把 retained 顶到 2.5GB。4 页 ≈0.92GB 足够覆盖退出瞬间当前格±
- * 邻格复用，超出页回翻时最多补算一次；进门收编仍用 8（那是 holder 已有位图，复用零解码）。
+ * view cache 5 页与新解码页把 retained 顶到 2.5GB。日志 170436 实测 4 页时无 over budget、
+ * pss 1.72GiB，但回翻多 5~6 次一次性补算；折中取 6 页（≈1.29GiB，多复用 2 页），
+ * 超预算时由预算 step1 优先丢最老 handoff 收敛；进门收编仍用 8（holder 已有位图，复用零解码）。
  */
-internal const val PANEL_HANDOFF_MAX_PAGES = 4
+internal const val PANEL_HANDOFF_MAX_PAGES = 6
 
 /** Komiho (2027-01-01): 停稳补算在连点窗口内的重排间隔（ms，与 Pager 停稳补算同量级）。 */
 private const val SETTLE_REENHANCE_DELAY_MS = 150L
@@ -2091,7 +1815,7 @@ internal const val PANEL_ENHANCE_PREFETCH_PAGES = 3
 private const val PANEL_ENTER_WAIT_TIMEOUT_MS = 15_000L
 private const val PANEL_ENTER_WAIT_DELAY_MS = 32L
 /** 条漫分镜「平移 / 覆盖」切换动画时长，与页漫点击翻页一致。 */
-private const val PANEL_TURN_DURATION_MS = 400
+internal const val PANEL_TURN_DURATION_MS = 400
 /** 跨页拼接缝处清理空白残边的通道阈值（浅色/深色背景都支持）。 */
 internal const val PANEL_SEAM_WHITE_CHANNEL = 200
 internal const val PANEL_SEAM_BLACK_CHANNEL = 55
