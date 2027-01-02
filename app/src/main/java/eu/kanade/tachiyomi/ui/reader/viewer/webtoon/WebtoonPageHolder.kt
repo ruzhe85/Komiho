@@ -259,9 +259,15 @@ class WebtoonPageHolder(
             KOMIHA_WEBTOON_TAG,
             "bind page=${page.index} id=${System.identityHashCode(this)}",
         )
+        val pageChanged = this.page !== page
         this.page = page
         displayedEnhancedOverride = null
         loadJob?.cancel()
+        if (pageChanged) {
+            // Komiho (2027-01-02): holder 被改绑到其它页时立刻取消旧页在途请求，
+            // 避免旧页结果迟到写进新页的 frame（分镜 handoff 分支不会走 frame.setImage 的取消路径）。
+            frame.cancelPendingCoilRequest()
+        }
         loadJob = scope.launch { loadPageAndProcessStatus() }
         refreshLayoutParams()
     }
