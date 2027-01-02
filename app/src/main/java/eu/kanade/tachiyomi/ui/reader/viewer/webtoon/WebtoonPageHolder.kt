@@ -661,6 +661,10 @@ class WebtoonPageHolder(
                 "render page=${currentPage.index} mode=$enhancementMode " +
                     "id=${System.identityHashCode(this)}",
             )
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            // Komiho (2027-01-02): 回收/重绑取消 loadJob 属于正常流程，不能当错误弹错误布局
+            //（日志 121022 中 view cache 收缩时出现 E/WebtoonPageHolder JobCancellationException）。
+            throw e
         } catch (e: Throwable) {
             logcat(LogPriority.ERROR, e)
             withUIContext {
