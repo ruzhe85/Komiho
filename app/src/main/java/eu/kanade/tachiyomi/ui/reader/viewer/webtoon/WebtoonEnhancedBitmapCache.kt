@@ -2,21 +2,20 @@ package eu.kanade.tachiyomi.ui.reader.viewer.webtoon
 
 import android.graphics.Bitmap
 import eu.kanade.tachiyomi.ui.reader.model.ReaderPage
-import eu.kanade.tachiyomi.util.MihonSyEnhancer
 
 /**
  * Komiho (2027-01-01): 条漫增强结果缓存（P1#4）。
  *
  * 解决的问题：Coil memory/disk 双 DISABLED + `holder.recycle()` 清守卫 —— 页面滚出
- * view cache（或分镜交接未覆盖）后再回来就是完整重解码 + 重增强。基线日志实证：22 页
- * 39 次推理，17 次重复（44%），单次 QNN 推理 ~275ms。
+ * view cache 后再回来就是完整重解码 + 重增强。
  *
  * 设计（与 [eu.kanade.tachiyomi.ui.reader.viewer.pager.PagerPreparedCache] 同语义）：
- *  - 键 = ReaderPage 身份（章节重载生成新对象，自然失效）+ 结果类别（单图 / 分块列表）
- *    + 视图尺寸桶（旋转/分屏/折叠屏展开后尺寸变 → 键不同，不会复用错尺寸的位图）
- *    + [enhancementCacheKey] 指纹；
- *  - 字节预算 LRU（accessOrder）：条漫增强图 22.5MB 级，分块页整页约 230.9MB，按字节计而非
- *    「张数」；单图准入 ≤ budget/2，分块列表准入 ≤ budget（块本身已有 CHUNK_MAX_BYTES 硬上限）；
+ *  - 键 = ReaderPage 身份（章节重载生成新对象，自然失效）+ 视图尺寸桶（旋转/分屏/折叠屏
+ *    展开后尺寸变 → 键不同，不会复用错尺寸的位图）+ [enhancementCacheKey] 指纹；
+ *  - 字节预算 LRU（accessOrder）；只缓存单图页（普通页/短页，约 20MB 级），单张准入
+ *    ≤ budget/2；分块页（整页约 230.9MB）不进本缓存 —— 日志 123754 实证 1GiB 只装 ~4 页、
+ *    小于 view cache 的 8 个 holder，顺序阅读命中恒 0；分块页改由更小的 view cache
+ *    （[WebtoonViewer] 的 CHUNK_VIEW_CACHE_SIZE）覆盖同页/邻页回退；
  *  - 指纹变化整体作废（旧条目不可能再命中，防死条目占预算）；
  *  - 位图只移除引用、绝不显式 recycle —— 与全项目「Coil 位图靠 GC」约定一致，
  *    避免与仍持有该位图的 holder/SSIV 双回收。
@@ -26,26 +25,15 @@ class WebtoonEnhancedBitmapCache(
 ) {
     private data class Key(
         val page: ReaderPage,
-        /** 0 = 普通单图；1 = 分块列表（[Entry.strip]）。 */
-        val kind: Int,
         val viewW: Int,
         val viewH: Int,
         val fingerprint: String,
     )
 
     private data class Entry(
-        val bitmap: Bitmap?,
-        val strip: MihonSyEnhancer.StripChunks?,
+        val bitmap: Bitmap,
         val size: Long,
-    ) {
-        fun containsBitmap(target: Bitmap): Boolean =
-            bitmap === target || strip?.chunks?.any { it === target } == true
-
-        fun forEachBitmap(action: (Bitmap) -> Unit) {
-            bitmap?.let(action)
-            strip?.chunks?.forEach(action)
-        }
-    }
+    )
 
     private val lock = Any()
     private val map = LinkedHashMap<Key, Entry>(8, 0.75f, true)
@@ -59,37 +47,16 @@ class WebtoonEnhancedBitmapCache(
     fun get(page: ReaderPage, viewW: Int, viewH: Int, fingerprint: String): Bitmap? =
         synchronized(lock) {
             syncFingerprintLocked(fingerprint)
-            val key = Key(page, KIND_BITMAP, viewW, viewH, fingerprint)
+            val key = Key(page, viewW, viewH, fingerprint)
             val entry = map[key]
             if (entry == null) {
                 misses++
                 return@synchronized null
             }
             val bitmap = entry.bitmap
-            if (bitmap != null && !bitmap.isRecycled) {
+            if (!bitmap.isRecycled) {
                 hits++
                 bitmap
-            } else {
-                deadEntryLocked(key, entry)
-                misses++
-                null
-            }
-        }
-
-    /** 分块列表命中：整页所有块都还在才算命中。 */
-    fun getChunks(page: ReaderPage, viewW: Int, viewH: Int, fingerprint: String): MihonSyEnhancer.StripChunks? =
-        synchronized(lock) {
-            syncFingerprintLocked(fingerprint)
-            val key = Key(page, KIND_CHUNKS, viewW, viewH, fingerprint)
-            val entry = map[key]
-            if (entry == null) {
-                misses++
-                return@synchronized null
-            }
-            val strip = entry.strip
-            if (strip != null && strip.chunks.isNotEmpty() && strip.chunks.none { it.isRecycled }) {
-                hits++
-                strip
             } else {
                 deadEntryLocked(key, entry)
                 misses++
@@ -104,13 +71,13 @@ class WebtoonEnhancedBitmapCache(
         bytes -= entry.size
         eu.kanade.tachiyomi.diagnostic.DiagLog.w(
             "WebtoonEbc",
-            "dead entry removed page=${key.page.index} kind=${key.kind} size=${entry.size} bytes=$bytes",
+            "dead entry removed page=${key.page.index} size=${entry.size} bytes=$bytes",
         )
     }
 
-    /** 该位图是否仍被本缓存引用（分镜侧显式回收前查一次，避免回收掉缓存仍在引用的位图）。 */
+    /** 该位图是否仍被本缓存引用（显式回收前查一次，避免回收掉缓存仍在引用的位图）。 */
     fun contains(bitmap: Bitmap): Boolean = synchronized(lock) {
-        map.values.any { it.containsBitmap(bitmap) }
+        map.values.any { it.bitmap === bitmap }
     }
 
     fun put(page: ReaderPage, viewW: Int, viewH: Int, fingerprint: String, bitmap: Bitmap) {
@@ -119,37 +86,12 @@ class WebtoonEnhancedBitmapCache(
         // 单张准入门槛 = 预算的 1/2。
         if (size <= 0L || size > budgetBytes / 2) return
         putEntry(
-            Key(page, KIND_BITMAP, viewW, viewH, fingerprint),
-            Entry(bitmap, null, size),
-        )
-    }
-
-    /** 分块列表入缓存（整页按一个条目计账，LRU 淘汰时整页一起走，避免半页命中）。 */
-    fun putChunks(
-        page: ReaderPage,
-        viewW: Int,
-        viewH: Int,
-        fingerprint: String,
-        strip: MihonSyEnhancer.StripChunks,
-    ) {
-        if (strip.chunks.isEmpty() || strip.chunks.any { it.isRecycled }) return
-        val size = strip.chunks.sumOf { it.byteCount.toLong() }
-        // 分块列表准入 ≤ 整份预算（单块本身受 CHUNK_MAX_BYTES 硬上限约束）。
-        if (size <= 0L) return
-        if (size > budgetBytes) {
-            eu.kanade.tachiyomi.diagnostic.DiagLog.w(
-                "WebtoonEbc",
-                "skip putChunks page=${page.index} chunks=${strip.chunks.size} size=${size}B budget=${budgetBytes}B",
-            )
-            return
-        }
-        putEntry(
-            Key(page, KIND_CHUNKS, viewW, viewH, fingerprint),
-            Entry(null, strip, size),
+            Key(page, viewW, viewH, fingerprint),
+            Entry(bitmap, size),
         )
         eu.kanade.tachiyomi.diagnostic.DiagLog.d(
             "WebtoonEbc",
-            "putChunks page=${page.index} chunks=${strip.chunks.size} size=${size}B total=${retainedBytes()}B",
+            "put page=${page.index} size=${size}B total=${retainedBytes()}B",
         )
     }
 
@@ -194,7 +136,7 @@ class WebtoonEnhancedBitmapCache(
         }
     }
 
-    /** 当前缓存占用的字节数（供分镜统一账本/预算使用）。 */
+    /** 当前缓存占用的字节数（供统一账本/预算使用）。 */
     fun retainedBytes(): Long = synchronized(lock) { bytes }
 
     /**
@@ -221,20 +163,15 @@ class WebtoonEnhancedBitmapCache(
         }
     }
 
-    /** 遍历所有缓存位图（含分块列表的块），调用方据此做去重计账。 */
+    /** 遍历所有缓存位图，调用方据此做去重计账。 */
     fun forEachBitmap(action: (Bitmap) -> Unit) {
-        val bitmaps = synchronized(lock) {
-            val out = ArrayList<Bitmap>()
-            for (entry in map.values) entry.forEachBitmap { out += it }
-            out
-        }
+        val bitmaps = synchronized(lock) { map.values.map { it.bitmap } }
         bitmaps.forEach(action)
     }
 
     /** 清空全部条目并返回其中的位图（供 viewer.destroy 显式回收，避免 HARDWARE 位图滞留到 GC）。 */
     fun drainAllBitmaps(): List<Bitmap> = synchronized(lock) {
-        val out = ArrayList<Bitmap>()
-        for (entry in map.values) entry.forEachBitmap { out += it }
+        val out = map.values.map { it.bitmap }
         map.clear()
         bytes = 0L
         out
@@ -272,14 +209,10 @@ class WebtoonEnhancedBitmapCache(
     }
 
     companion object {
-        private const val KIND_BITMAP = 0
-        private const val KIND_CHUNKS = 1
-
         /**
-         * Komiho (2027-01-02): P4 —— 预算 1GiB。分块页整页约 230.9MB（实测 230,889,472B），
-         * 512MiB 只装得下 2 页，顺序阅读时每次 putChunks 都触发淘汰、命中率恒 0；1GiB 可驻留
-         * 约 4 页，覆盖当前屏附近回滚。总驻留量由 WebtoonViewer 统一账本（1.5GB）统筹，
-         * 本缓存超预算时由 [trimToBytes] 兜底收缩。
+         * Komiho (2027-01-02): P4 —— 预算 1GiB（仅单图页；分块页不再进本缓存）。
+         * 单图页约 20MB 级，1GiB 可驻留数十页，覆盖 view cache 之外的滚动回退；
+         * 总驻留量由 WebtoonViewer 统一账本（1.5GB）统筹，超预算时由 [trimToBytes] 兜底收缩。
          */
         private fun defaultBudgetBytes(): Long = 1024L shl 20
     }

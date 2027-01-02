@@ -382,6 +382,25 @@ class WebtoonViewer(
     /** Komiho (2027-01-02): P4 —— 当前离线 holder 缓存数（预算压力时可下调，防止整页分块列表滞留）。 */
     private var viewCacheSize = RECYCLER_VIEW_CACHE_SIZE
 
+    /**
+     * Komiho (2027-01-02): P4 调整（日志 123754）—— 分块页整页约 230.9MB，且条漫绝大多数时间在
+     * 同一页内滚动，跨页回退基本只到相邻页；保留 8 个离屏 holder 会囤积 5~6 页（约 1.3GB）并顶穿
+     * 1.5GB 预算，触发清零后回滚页全部重算。分块页只要压到 2 个 holder 即可覆盖同页/邻页回退，
+     * 分块页也不再进 ebc（ebc 仅服务 20MB 级单图页）；普通页仍用默认 8。
+     */
+    private fun desiredViewCacheSize(): Int =
+        if (hasChunkPageHolders()) CHUNK_VIEW_CACHE_SIZE else RECYCLER_VIEW_CACHE_SIZE
+
+    private fun hasChunkPageHolders(): Boolean =
+        adapter.pageHoldersSnapshot().any { it.isChunkDisplay() }
+
+    /** 分块页显示后立刻收缩 view cache（只收缩不扩张，扩张由滚动/预算恢复路径按目标档处理）。 */
+    fun shrinkViewCacheForChunkPages() {
+        if (viewCacheSize > CHUNK_VIEW_CACHE_SIZE) {
+            applyViewCacheSize(CHUNK_VIEW_CACHE_SIZE)
+        }
+    }
+
     private fun applyViewCacheSize(size: Int) {
         val clamped = size.coerceIn(0, RECYCLER_VIEW_CACHE_SIZE)
         if (clamped == viewCacheSize) return
@@ -390,7 +409,8 @@ class WebtoonViewer(
         recycler.setItemViewCacheSize(clamped)
         eu.kanade.tachiyomi.diagnostic.DiagLog.d(
             "ResultBudget",
-            "viewCacheSize $old->$clamped retained=${estimateRetainedResultBytes()}B budget=${PANEL_RESULT_BUDGET_BYTES}B",
+            "viewCacheSize $old->$clamped chunk=${hasChunkPageHolders()} " +
+                "retained=${estimateRetainedResultBytes()}B budget=${PANEL_RESULT_BUDGET_BYTES}B",
         )
     }
 
@@ -423,12 +443,14 @@ class WebtoonViewer(
                     eu.kanade.tachiyomi.util.waifu2x.Waifu2x.setUiBusy(
                         newState == RecyclerView.SCROLL_STATE_DRAGGING,
                     )
-                    // Komiho (2027-01-02): view cache 收缩与恢复配合滚动状态 —— 滚动中恢复 8 避免
-                    // 在途解码的 holder 被立刻回收；停稳后再按预算收缩（见 enforceResultBudget）。
+                    // Komiho (2027-01-02): view cache 收缩与恢复配合滚动状态 —— 滚动中恢复到目标档
+                    // （分块页 2 / 普通页 8）避免在途解码的 holder 被立刻回收；停稳后再按预算收缩
+                    // （见 enforceResultBudget）。
                     if (!panelModeActive) {
                         if (newState != RecyclerView.SCROLL_STATE_IDLE) {
-                            if (viewCacheSize < RECYCLER_VIEW_CACHE_SIZE) {
-                                applyViewCacheSize(RECYCLER_VIEW_CACHE_SIZE)
+                            val targetCache = desiredViewCacheSize()
+                            if (viewCacheSize < targetCache) {
+                                applyViewCacheSize(targetCache)
                             }
                         }
                     }
@@ -1778,16 +1800,8 @@ class WebtoonViewer(
         val currentIndex = panelPages.indexOf(page)
         if (result.chunks != null) {
             // Komiho (2027-01-02): 超长页分镜补算产出的是块列表（走分块槽，无整页拼合）。
-            // Komiho (2027-01-02): P4 —— 分镜补算的分块结果同样写 ebc（此前只进 panelChunkCache/
-            // handoff，退出分镜后滚出再滚回必然重跑 NPU；日志 223011 实证 ebc 缺 panel 解码页）。
-            val (bucketW, bucketH) = panelCacheBucket()
-            enhancedBitmapCache.putChunks(
-                page,
-                bucketW,
-                bucketH,
-                readerPreferences.enhancementCacheKey(),
-                result.chunks,
-            )
+            // 分块页不进 ebc（日志 123754：1GiB 只装 ~4 页、命中恒 0）；结果只进 panelChunkCache/
+            // handoff，退出分镜后由分块页专用 view cache（2 个离屏 holder）覆盖邻页回退。
             val stillNeeded = currentIndex >= 0 && synchronized(panelBitmapLock) {
                 panelBitmapCacheOpen && currentIndex in panelWantedPages
             }
@@ -1877,17 +1891,8 @@ class WebtoonViewer(
     private fun salvagePanelDecodeResult(page: ReaderPage, decoded: PanelEnhancedDecode) {
         val chunks = decoded.chunks
         if (chunks != null) {
+            // 分块页不进 ebc（见 enhancePanelPage 注释），只走 handoff 交给 holder/分镜复用。
             putPanelHandoffStrip(page, chunks)
-            // Komiho (2027-01-02): P1#6-⑤ —— 交接出去的块列表同样写 ebc（块位图不会被
-            // recycle，安全），滚出后滚回可直接命中，不再重跑 NPU。
-            val (bucketW, bucketH) = panelCacheBucket()
-            enhancedBitmapCache.putChunks(
-                page,
-                bucketW,
-                bucketH,
-                readerPreferences.enhancementCacheKey(),
-                chunks,
-            )
         } else {
             val bitmap = decoded.bitmap
             if (bitmap != null && !bitmap.isRecycled) {
@@ -2006,23 +2011,7 @@ class WebtoonViewer(
     private fun adoptEnhancedBitmapCacheForPanel(pageIndex: Int, page: ReaderPage): Boolean {
         val (viewW, viewH) = panelCacheBucket()
         val fingerprint = readerPreferences.enhancementCacheKey()
-        // Komiho (2027-01-02): P4 —— 分块结果同样从 ebc 复用，分镜收编到 panelChunkCache。
-        enhancedBitmapCache.getChunks(page, viewW, viewH, fingerprint)?.let { strip ->
-            val cached = synchronized(panelBitmapLock) {
-                if (!panelBitmapCacheOpen) return false
-                if (panelChunkCache.size > 16) panelChunkCache.clear()
-                panelChunkCache[pageIndex] = strip
-                true
-            }
-            if (cached) {
-                if (panelEnhanceStatusEnabled()) panelEnhanceStatusByPage[pageIndex] = "OK"
-                eu.kanade.tachiyomi.diagnostic.DiagLog.d(
-                    "PanelEbc",
-                    "adopt page=${page.index} chunks=${strip.chunks.size} bytes=${stripBytes(strip)}B",
-                )
-                return true
-            }
-        }
+        // ebc 仅缓存单图页；分块页不进 ebc（由 view cache/handoff 复用）。
         val cached = enhancedBitmapCache.get(page, viewW, viewH, fingerprint)
             ?.takeIf { !it.isRecycled } ?: return false
         adoptEnhancedBitmapForPanel(pageIndex, cached)
@@ -2363,10 +2352,11 @@ class WebtoonViewer(
 
     private fun maybeRestoreViewCacheSize(total: Long) {
         if (panelModeActive) return
-        if (viewCacheSize >= RECYCLER_VIEW_CACHE_SIZE) return
+        val targetCache = desiredViewCacheSize()
+        if (viewCacheSize >= targetCache) return
         // 留出一张分块页的余量再恢复缓存，否则恢复后下一次分页解码立刻又超限收缩（震荡）。
         if (total + (256L shl 20) <= PANEL_RESULT_BUDGET_BYTES) {
-            applyViewCacheSize(RECYCLER_VIEW_CACHE_SIZE)
+            applyViewCacheSize(targetCache)
         }
     }
 
@@ -3576,6 +3566,10 @@ class WebtoonViewer(
 // 多留几屏的 view 就能让 setImage() 的 already-rendered 守卫直接命中，跳过重算；
 // 代价是几个离屏页的位图内存（原先这些位图本来也没有第二份副本可复用）。
 private val RECYCLER_VIEW_CACHE_SIZE = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) 8 else 4
+
+// Komiho (2027-01-02): P4 调整（日志 123754）—— 分块页整页约 230.9MB，覆回退只需相邻页；
+// 8 个离屏 holder 会被分块页囤到 ~1.85GB 而顶穿 1.5GB 预算。分块页统一压到 2。
+private const val CHUNK_VIEW_CACHE_SIZE = 2
 
 // MihonSY: bottom peek margin (dp) left un-scrolled for the "full screen" tap-scroll
 // preset, mirroring ComicScreen's set_menu_pagekey_offset default (23dp). A sliver of
