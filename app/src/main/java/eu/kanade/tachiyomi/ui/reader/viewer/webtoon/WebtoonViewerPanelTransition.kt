@@ -1,9 +1,11 @@
 package eu.kanade.tachiyomi.ui.reader.viewer.webtoon
 
 import eu.kanade.tachiyomi.ui.reader.model.ChapterTransition
+import eu.kanade.tachiyomi.ui.reader.viewer.calculateChapterGap
 import eu.kanade.tachiyomi.ui.reader.model.ReaderChapter
 import eu.kanade.tachiyomi.ui.reader.setting.ReaderPreferences
 import eu.kanade.tachiyomi.util.system.EinkMotion
+import tachiyomi.core.common.i18n.stringResource
 import tachiyomi.i18n.MR
 
 // Komiho (2027-01-02): P3 拆分第八步 —— 分镜切换动画与跨章过渡内容（只搬不改逻辑）。

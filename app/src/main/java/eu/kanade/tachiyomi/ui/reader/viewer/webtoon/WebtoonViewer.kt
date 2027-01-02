@@ -1511,7 +1511,7 @@ class WebtoonViewer(
      * 以默认 100ms 档为例：整屏（屏高 − 23dp peek）约 197ms、3/4 屏约 175ms、
      * 半屏约 150ms。距离越长越慢，档位越小越快。
      */
-    private fun computeEaseOutDuration(totalDistance: Int): Int {
+    internal fun computeEaseOutDuration(totalDistance: Int): Int {
         val heightPx = if (recycler.height > 0) {
             recycler.height
         } else {
