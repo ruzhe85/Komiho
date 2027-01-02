@@ -41,7 +41,7 @@ import com.davemorrissey.labs.subscaleview.SubsamplingScaleImageView.SCALE_TYPE_
 import com.davemorrissey.labs.subscaleview.provider.InputProvider
 import com.github.chrisbanes.photoview.PhotoView
 import eu.kanade.tachiyomi.data.coil.ChunkStripSlot
-import eu.kanade.tachiyomi.domain.ui.UiPreferences
+import eu.kanade.domain.ui.UiPreferences
 import eu.kanade.tachiyomi.ui.reader.panel.Panel
 import eu.kanade.tachiyomi.ui.reader.viewer.webtoon.ChunkedPageView
 import eu.kanade.tachiyomi.ui.reader.viewer.webtoon.WebtoonSubsamplingImageView
