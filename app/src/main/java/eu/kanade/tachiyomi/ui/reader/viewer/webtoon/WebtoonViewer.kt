@@ -23,14 +23,9 @@ import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.WebtoonLayoutManager
 import coil3.BitmapImage
 import coil3.imageLoader
-import coil3.request.CachePolicy
-import coil3.request.ImageRequest
 import coil3.request.SuccessResult
-import coil3.request.crossfade
-import coil3.size.Precision
 import eu.kanade.domain.ui.UiPreferences
 import eu.kanade.tachiyomi.data.coil.ChunkStripSlot
-import eu.kanade.tachiyomi.data.coil.chunkStripSlot
 import eu.kanade.tachiyomi.data.coil.cropBorders
 import eu.kanade.tachiyomi.data.coil.cropBordersAggressive
 import eu.kanade.tachiyomi.data.coil.customDecoder
@@ -1521,24 +1516,24 @@ class WebtoonViewer(
         // Komiho (2027-01-02): 分镜解码同样走分块槽 —— 超长页直接产出块列表，
         // 避免非分块路径的 36MP 收口与 2121x16971（144MB）整页拼合。
         val chunkSlot = ChunkStripSlot()
-        val request = ImageRequest.Builder(activity)
-            .data(source)
-            .memoryCachePolicy(CachePolicy.DISABLED)
-            .diskCachePolicy(CachePolicy.DISABLED)
-            .enhanced(enhanced)
-            .customDecoder(true)
-            .originalSizeDisplay(config.originalSize)
-            .pageIndex(pageIndex)
-            // Komiho (2027-01-01): 诊断标记 —— 日志 from=panel#N，与 holder 来源区分开。
-            .panelDecode(true)
-            // 与 holder 同口径：原始尺寸显示模式不分块（退出交接给 holder 时显示模式一致）。
-            .chunkStripSlot(if (config.originalSize) null else chunkSlot)
-            .size(pageWidth, height)
-            .precision(Precision.INEXACT)
-            .cropBorders(cropBorders)
-            .cropBordersAggressive(cropAggressive)
-            .crossfade(false)
-            .build()
+        // Komiho (2027-01-02): P1#6-⑤ 三路解码合一 —— 请求参数与 holder 的 Coil 分支
+        // 统一由 webtoonDecodeRequestBuilder 构建（同一条增强解码链，消除参数漂移）。
+        val request = eu.kanade.tachiyomi.data.coil.webtoonDecodeRequestBuilder(
+            activity,
+            eu.kanade.tachiyomi.data.coil.WebtoonDecodeRequestParams(
+                source = source,
+                pageIndex = pageIndex,
+                enhanced = enhanced,
+                originalSizeDisplay = config.originalSize,
+                cropBorders = cropBorders,
+                cropBordersAggressive = cropAggressive,
+                // Komiho (2027-01-01): 诊断标记 —— 日志 from=panel#N，与 holder 来源区分开。
+                panelDecode = true,
+                size = coil3.size.Size(pageWidth, height),
+                // 与 holder 同口径：原始尺寸显示模式不分块（退出交接给 holder 时显示模式一致）。
+                chunkSlot = if (config.originalSize) null else chunkSlot,
+            ),
+        ).build()
         val result = runCatching { activity.imageLoader.execute(request) }.getOrNull()
         val chunks = chunkSlot.chunks?.takeIf { it.chunks.isNotEmpty() }
         chunkSlot.chunks = null
@@ -1548,11 +1543,10 @@ class WebtoonViewer(
         } else {
             null
         }
-        val skipped = EnhanceTimings.takeSkipped(pageIndex)
-        val timing = EnhanceTimings.take(pageIndex)
-        val aborted = !skipped && timing == null &&
-            (EnhanceTimings.hasInterrupted(pageIndex) || Waifu2x.wasAborted(pageIndex))
-        return PanelEnhancedDecode(bitmap, chunks, enhanced, skipped, aborted)
+        // Komiho (2027-01-02): P1#6-⑤ —— skip/计时/打断三态统一从
+        // consumeWebtoonDecodeOutcome 消费（与 holder 的 Coil 分支同源）。
+        val outcome = eu.kanade.tachiyomi.data.coil.consumeWebtoonDecodeOutcome(pageIndex)
+        return PanelEnhancedDecode(bitmap, chunks, outcome.enhanced, outcome.skipped, outcome.aborted)
     }
 
     private fun panelEnhanceStatusEnabled(): Boolean =
@@ -1820,6 +1814,20 @@ class WebtoonViewer(
                     if (panelEnhanceStatusEnabled()) {
                         panelEnhanceStatusByPage[currentIndex] = panelEnhanceStatusText(result)
                     }
+                    // Komiho (2027-01-02): P1#6-⑤ —— 分镜补算单图结果同样写 ebc
+                    // （此前只进 panelEnhancedCache，滚出重进会重跑 NPU）。
+                    // 口径与 holder onDecodeCompleted 一致：enhanced 且非 aborted 才写
+                    //（skipped 是确定性终态，也缓存原图；aborted/失败不写）。
+                    if (result.enhanced && !result.aborted) {
+                        val (bucketW, bucketH) = panelCacheBucket()
+                        enhancedBitmapCache.put(
+                            page,
+                            bucketW,
+                            bucketH,
+                            readerPreferences.enhancementCacheKey(),
+                            bitmap,
+                        )
+                    }
                     val keep = synchronized(panelBitmapLock) { panelWantedPages.toSet() }
                     trimPanelBitmapCache(panelEnhancedCache, PANEL_ENHANCED_CACHE_LIMIT, keep)
                     evictRawForEnhancedPages()
@@ -1856,6 +1864,16 @@ class WebtoonViewer(
         val chunks = decoded.chunks
         if (chunks != null) {
             putPanelHandoffStrip(page, chunks)
+            // Komiho (2027-01-02): P1#6-⑤ —— 交接出去的块列表同样写 ebc（块位图不会被
+            // recycle，安全），滚出后滚回可直接命中，不再重跑 NPU。
+            val (bucketW, bucketH) = panelCacheBucket()
+            enhancedBitmapCache.putChunks(
+                page,
+                bucketW,
+                bucketH,
+                readerPreferences.enhancementCacheKey(),
+                chunks,
+            )
         } else {
             val bitmap = decoded.bitmap
             if (bitmap != null && !bitmap.isRecycled) {
@@ -1870,6 +1888,18 @@ class WebtoonViewer(
                         else panelHandoffEnhancedPages -= page
                         handedOff = true
                     }
+                }
+                if (handedOff && decoded.enhanced && !decoded.aborted) {
+                    // Komiho (2027-01-02): P1#6-⑤ —— 交接出去且未被回收的单图也写 ebc
+                    //（handoff bitmap 可能被 holder 回收，ebc 命中可复用）。
+                    val (bucketW, bucketH) = panelCacheBucket()
+                    enhancedBitmapCache.put(
+                        page,
+                        bucketW,
+                        bucketH,
+                        readerPreferences.enhancementCacheKey(),
+                        bitmap,
+                    )
                 }
                 if (!handedOff && !bitmap.isRecycled) {
                     runCatching { bitmap.recycle() }

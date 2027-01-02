@@ -32,7 +32,6 @@ import coil3.request.CachePolicy
 import coil3.request.Disposable
 import coil3.request.ImageRequest
 import coil3.request.crossfade
-import coil3.size.Precision
 import coil3.size.ViewSizeResolver
 import com.davemorrissey.labs.subscaleview.ImageSource
 import com.davemorrissey.labs.subscaleview.SubsamplingScaleImageView
@@ -41,20 +40,12 @@ import com.davemorrissey.labs.subscaleview.SubsamplingScaleImageView.EASE_OUT_QU
 import com.davemorrissey.labs.subscaleview.SubsamplingScaleImageView.SCALE_TYPE_CENTER_INSIDE
 import com.davemorrissey.labs.subscaleview.provider.InputProvider
 import com.github.chrisbanes.photoview.PhotoView
-import eu.kanade.tachiyomi.data.coil.cropBorders
-import eu.kanade.tachiyomi.data.coil.cropBordersAggressive
-import eu.kanade.tachiyomi.data.coil.customDecoder
-import eu.kanade.tachiyomi.data.coil.chunkStripSlot
 import eu.kanade.tachiyomi.data.coil.ChunkStripSlot
-import eu.kanade.tachiyomi.data.coil.enhanced
-import eu.kanade.tachiyomi.data.coil.originalSizeDisplay
-import eu.kanade.tachiyomi.data.coil.pageIndex
-import eu.kanade.domain.ui.UiPreferences
+import eu.kanade.tachiyomi.domain.ui.UiPreferences
 import eu.kanade.tachiyomi.ui.reader.panel.Panel
 import eu.kanade.tachiyomi.ui.reader.viewer.webtoon.ChunkedPageView
 import eu.kanade.tachiyomi.ui.reader.viewer.webtoon.WebtoonSubsamplingImageView
 import eu.kanade.tachiyomi.ui.reader.setting.ReaderPreferences
-import eu.kanade.tachiyomi.util.EnhanceTimings
 import eu.kanade.tachiyomi.util.MihonSyEnhancer.StripChunks
 import android.os.Build
 import eu.kanade.tachiyomi.util.system.EinkMotion
@@ -936,25 +927,25 @@ open class ReaderPageImageView @JvmOverloads constructor(
                 // Komiho (2027-01-02): P1#5-P2 —— 每个请求独立的块槽（onSuccess 闭包捕获），
                 // 旧请求被取消后迟到写槽也不会串到新请求。
                 val chunkReqSlot = ChunkStripSlot()
-                val request = ImageRequest.Builder(context)
-                    .data(data)
-                    .memoryCachePolicy(CachePolicy.DISABLED)
-                    .diskCachePolicy(CachePolicy.DISABLED)
-                    // Komiho: enhanced 只表达「真增强」。E-Ink 灰阶化开启时也要走这条链，
-                    // 但不能因此把解码目标抬到 2048 再回缩 —— 那是白跑一趟高分辨率解码。
-                    .enhanced(preferences.enhancementMode.get() != 0 && !this@ReaderPageImageView.skipEnhance)
-                    .customDecoder(true)
-                    // Komiho: webtoon 原始尺寸模式（1:1 显示）不下调 AI 面积回缩 ——
-                    // 没有缩小就没有摩尔纹，回缩只会丢细节。
-                    .originalSizeDisplay(config.minimumScaleType == SubsamplingScaleImageView.SCALE_TYPE_ORIGINAL_SIZE)
-                    // Komiho 诊断：带上页号（prewarm 保持默认 false → 日志里显示 holder#N）。
-                    .pageIndex(this@ReaderPageImageView.pageIndex)
-                    // Komiho (2027-01-02): P1#5-P2 分块显示 —— webtoon 非原始尺寸模式下，
-                    // 满足门控的超长页由解码器产出块列表写进**本请求独有**的 chunkSlot
-                    // （局部 val 被 onSuccess 闭包捕获；每次请求新建，迟到的旧解码写进它
-                    // 自己的孤儿槽，不会串到新请求。enhanceStripChunks 内部判门控）。
-                    .chunkStripSlot(
-                        if (
+                // Komiho (2027-01-02): P1#6-⑤ 三路解码合一 —— 请求参数统一由
+                // webtoonDecodeRequestBuilder 构建（与分镜补算同源，消除参数漂移）。
+                val request = eu.kanade.tachiyomi.data.coil.webtoonDecodeRequestBuilder(
+                    context,
+                    eu.kanade.tachiyomi.data.coil.WebtoonDecodeRequestParams(
+                        source = data,
+                        pageIndex = this@ReaderPageImageView.pageIndex,
+                        // Komiho: enhanced 只表达「真增强」。E-Ink 灰阶化开启时也要走这条链，
+                        // 但不能因此把解码目标抬到 2048 再回缩 —— 那是白跑一趟高分辨率解码。
+                        enhanced = preferences.enhancementMode.get() != 0 && !this@ReaderPageImageView.skipEnhance,
+                        originalSizeDisplay = config.minimumScaleType == SubsamplingScaleImageView.SCALE_TYPE_ORIGINAL_SIZE,
+                        cropBorders = config.cropBorders,
+                        cropBordersAggressive = config.cropBordersAggressive,
+                        sizeResolver = ViewSizeResolver(this@ReaderPageImageView),
+                        // Komiho (2027-01-02): P1#5-P2 分块显示 —— webtoon 非原始尺寸模式下，
+                        // 满足门控的超长页由解码器产出块列表写进**本请求独有**的 chunkSlot
+                        // （局部 val 被 onSuccess 闭包捕获；每次请求新建，迟到的旧解码写进它
+                        // 自己的孤儿槽，不会串到新请求。enhanceStripChunks 内部判门控）。
+                        chunkSlot = if (
                             isWebtoon &&
                             config.minimumScaleType != SubsamplingScaleImageView.SCALE_TYPE_ORIGINAL_SIZE
                         ) {
@@ -962,7 +953,8 @@ open class ReaderPageImageView @JvmOverloads constructor(
                         } else {
                             null
                         },
-                    )
+                    ),
+                )
                     .target(
                         onSuccess = { result ->
                             coilRequestDisposable = null
@@ -1018,27 +1010,18 @@ open class ReaderPageImageView @JvmOverloads constructor(
                             // Komiho: 尺寸门 / HARDWARE / 输入已回收这些「什么都没做」的情况由增强器
                             // 登记成 skip。角标必须显示 skip —— 否则会落回 engineLabel 的默认值
                             // `CPU OK`，看着像 CPU 做过增强（实测 1600×10064 这类大图就是如此）。
-                            val skipped = EnhanceTimings.takeSkipped(pageIndex)
-                            // Komiho (2026-10-13): 计时只取一次——既做角标耗时，也判「真增强过」。
-                            val timing = EnhanceTimings.take(pageIndex)
-                            // Komiho (2026-10-13): 被抢占打断（快速翻页 / 预热抢占）的页：
-                            // 无成功计时、无 skip 标记，但有打断记录。角标要显示「跳过」，
-                            // 不能冒充引擎 OK + 墙钟假耗时；holder 也据此在停顿后补算一次。
-                            // Komiho (2026-10-16): 判据加上应用层登记（[EnhanceTimings.hasInterrupted]，
-                            // 由 MihonSyEnhancer 在抢占当场写入、按页保留）—— 原生那一个单槽会被下一次
-                            // 推理清掉，只靠它会让角标在部分抢占页上误报成引擎 OK。这里**只读不消费**：
-                            // 消费留给 holder 的停顿补算（否则它永远看不到这份标记）。
-                            val aborted = !skipped && timing == null &&
-                                (EnhanceTimings.hasInterrupted(pageIndex) || Waifu2x.wasAborted(pageIndex))
-                            currentImageEnhanced = timing != null || skipped
-                            onDecodeCompleted?.invoke(currentImageEnhanced, aborted)
+                            // Komiho (2027-01-02): P1#6-⑤ —— skip/计时/打断三态统一从
+                            // consumeWebtoonDecodeOutcome 消费（与分镜补算同源）。
+                            val outcome = eu.kanade.tachiyomi.data.coil.consumeWebtoonDecodeOutcome(pageIndex)
+                            currentImageEnhanced = outcome.enhanced
+                            onDecodeCompleted?.invoke(outcome.enhanced, outcome.aborted)
                             showEnhancementOutcome(
-                                success = !skipped && !aborted,
+                                success = !outcome.skipped && !outcome.aborted,
                                 // Komiho: 优先用解码器登记的实际计算耗时（解码 + 增强，已剔除等锁）；
                                 // 取不到才回退 Coil 外层墙钟（含排队会虚高）。
                                 elapsedMillis = when {
-                                    skipped -> 0L
-                                    timing != null -> timing
+                                    outcome.skipped -> 0L
+                                    outcome.timingMillis != null -> outcome.timingMillis
                                     else -> android.os.SystemClock.uptimeMillis() - startTime
                                 },
                                 output = "${image.bitmap.width}×${image.bitmap.height}",
@@ -1059,11 +1042,6 @@ open class ReaderPageImageView @JvmOverloads constructor(
                             )
                         },
                     )
-                    .size(ViewSizeResolver(this@ReaderPageImageView))
-                    .precision(Precision.INEXACT)
-                    .cropBorders(config.cropBorders)
-                    .cropBordersAggressive(config.cropBordersAggressive)
-                    .crossfade(false)
                     .build()
                 cancelPendingCoilRequest()
                 coilRequestDisposable = context.imageLoader.enqueue(request)
