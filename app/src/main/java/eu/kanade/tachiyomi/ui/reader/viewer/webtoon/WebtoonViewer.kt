@@ -914,7 +914,7 @@ class WebtoonViewer(
         }.takeIf { it >= 0 } ?: panels.indexOfFirst { it.startPageIndex >= pageIndex }.coerceAtLeast(0)
     }
 
-    private data class PanelTransitionPageState(
+    internal data class PanelTransitionPageState(
         val beforeIndex: Int,
         val afterIndex: Int,
         val transition: ChapterTransition,
@@ -2077,7 +2077,7 @@ internal const val PANEL_ADOPT_MAX_PAGES = 8
 /** Komiho (2027-01-01): 停稳补算在连点窗口内的重排间隔（ms，与 Pager 停稳补算同量级）。 */
 private const val SETTLE_REENHANCE_DELAY_MS = 150L
 /** 分镜模式向后预取超分的页数。 */
-private const val PANEL_ENHANCE_PREFETCH_PAGES = 3
+internal const val PANEL_ENHANCE_PREFETCH_PAGES = 3
 
 /** Komiho (2027-01-02): 自动进入分镜等待页面就绪（首张 imgSet 落地）的上限与轮询间隔。 */
 private const val PANEL_ENTER_WAIT_TIMEOUT_MS = 15_000L

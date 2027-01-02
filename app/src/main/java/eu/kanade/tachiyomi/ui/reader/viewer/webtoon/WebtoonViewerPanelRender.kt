@@ -12,11 +12,11 @@ import eu.kanade.tachiyomi.ui.reader.model.ReaderPage
 import eu.kanade.tachiyomi.ui.reader.panel.WebtoonPanel
 import eu.kanade.tachiyomi.ui.reader.panel.WebtoonPanelDetector
 import eu.kanade.tachiyomi.ui.reader.panel.WebtoonPanelImageLoader
-import eu.kanade.tachiyomi.ui.reader.panel.WebtoonPanelRenderSlice
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import tachiyomi.core.common.util.lang.withIOContext
 
 // Komiho (2027-01-02): P3 拆分第四步 —— 「分镜 profile 检测 / 切片渲染 / 页就绪」从
