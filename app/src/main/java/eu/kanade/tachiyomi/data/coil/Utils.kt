@@ -126,3 +126,16 @@ val Options.chunkStripSlot: ChunkStripSlot?
     get() = getExtra(chunkStripSlotKey)
 
 private val chunkStripSlotKey = Extras.Key<ChunkStripSlot?>(default = null)
+
+// Komiho (2027-01-02): P2 —— 增强回执的显式 meta（挂在 ReaderPage 上，见 EnhanceMeta）。
+// 解码器/增强器把「纯计算耗时 / skip / interrupted」写进它，显示端按同一 meta 读，
+// 取代旧全局单例 EnhanceTimings（按页号串号/残留）。meta == null（页号无效 -1）时
+// 全部写入忽略、读取为空，语义与旧实现一致。
+fun ImageRequest.Builder.enhanceMeta(meta: eu.kanade.tachiyomi.util.EnhanceMeta?) = apply {
+    if (meta != null) extras[enhanceMetaKey] = meta
+}
+
+val Options.enhanceMeta: eu.kanade.tachiyomi.util.EnhanceMeta?
+    get() = getExtra(enhanceMetaKey)
+
+private val enhanceMetaKey = Extras.Key<eu.kanade.tachiyomi.util.EnhanceMeta?>(default = null)

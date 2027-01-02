@@ -44,6 +44,7 @@ object PdfRenderPostProcess {
         viewWidth: Int,
         viewHeight: Int,
         pageIndex: Int,
+        meta: EnhanceMeta? = null,
     ): Result {
         var bmp = bitmap
         if (bmp.isRecycled) return Result(bmp, -1L)
@@ -74,6 +75,7 @@ object PdfRenderPostProcess {
                     onComplete = { _, _, _ -> },
                     sourceTag = "pdf#$pageIndex",
                     pageIndex = pageIndex,
+                    meta = meta,
                 )
             }.getOrNull()
 
@@ -99,7 +101,7 @@ object PdfRenderPostProcess {
                 bmp = result
                 enhanceMillis = SystemClock.uptimeMillis() - startedAt
                 // 角标与「已增强」判定都读这里；put 后由 take() 消费。
-                EnhanceTimings.put(pageIndex, enhanceMillis)
+                meta?.put(enhanceMillis)
             }
         }
 

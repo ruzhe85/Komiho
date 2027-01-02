@@ -756,7 +756,7 @@ object Waifu2x {
      *
      * ⚠️ Komiho (2026-10-16)：正因为「下一次推理一起步就把它清成 -1」，这个查询**不能**用来
      * 判断「某页曾被抢占」（实测停顿 400ms 后必为 false，导致补算闸门从未放过行）。
-     * 「本页被抢占过」改由解码器当场登记到 `EnhanceTimings`（见 `markInterrupted`），
+     * 「本页被抢占过」改由解码器当场登记到页 meta（`EnhanceMeta.markInterrupted`），
      * 补算与降级判定一律读那份应用层登记；这里只保留「这次失败要不要跑 CPU 兜底」的当场判断。
      */
     fun wasAborted(id: Int): Boolean = try {

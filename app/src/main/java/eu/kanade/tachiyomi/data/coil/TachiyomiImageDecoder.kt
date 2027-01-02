@@ -15,7 +15,7 @@ import coil3.request.bitmapConfig
 import com.hippo.unifile.UniFile
 import eu.kanade.domain.ui.UiPreferences
 import eu.kanade.tachiyomi.ui.reader.setting.ReaderPreferences
-import eu.kanade.tachiyomi.util.EnhanceTimings
+import eu.kanade.tachiyomi.util.EnhanceMeta
 import eu.kanade.tachiyomi.util.MihonSyEnhancer
 import eu.kanade.tachiyomi.util.eink.EinkGray
 import eu.kanade.tachiyomi.util.image.ToneCurveLut
@@ -148,7 +148,7 @@ class TachiyomiImageDecoder(private val resources: ImageSource, private val opti
         decode: (sampleSize: Int) -> Bitmap?,
     ): DecodeResult {
         // Komiho:「从 0 开始解码」的计时起点 —— 角标显示的实际计算耗时从这里算起，
-        // 等锁与线程排队会被剔除（见 EnhanceTimings）。
+        // 等锁与线程排队会被剔除（见 EnhanceMeta）。
         val decodeStart = android.os.SystemClock.uptimeMillis()
 
         val dstWidth = options.size.widthPx(options.scale) { srcWidth }
@@ -281,7 +281,7 @@ class TachiyomiImageDecoder(private val resources: ImageSource, private val opti
                 if (preferences.enhancementMode.get() != 0 || preferences.denoiseLevel.get() != 0) {
                     if (skipAi) {
                         // Komiho: AI 跳过门命中 —— 登记 skip，角标显示「跳过」，原图直出。
-                        EnhanceTimings.markSkipped(options.pageIndex)
+                        options.enhanceMeta?.markSkipped()
                     } else {
                         // Komiho 诊断：来源标识 = 谁发起的 + 第几页。
                         // 用来判断并发增强请求是「同一页被算了两遍」还是「相邻两页各一次」——
@@ -353,12 +353,13 @@ class TachiyomiImageDecoder(private val resources: ImageSource, private val opti
                                 sourceTag = sourceTag,
                                 // Komiho: 页号透传给增强器 —— 角标按页登记引擎，别让并发页互相覆盖。
                                 pageIndex = options.pageIndex,
+                                meta = options.enhanceMeta,
                             )
                         }
                         // Komiho (2026-09-30): AI 面积回缩（防摩尔纹）。SSIV 对 bitmap 源是
                         // 整图双线性缩小、无低通，AI 2x 的高频网点与屏幕像素网格拍频出摩尔纹；
                         // 相对显示区缩比 < 0.85 时用面积核压回显示带通。放在
-                        // EnhanceTimings.put 之前 —— 回缩是真实计算耗时，角标要计入。
+                        // EnhanceMeta.put 之前 —— 回缩是真实计算耗时，角标要计入。
                         // 只对 mode 5 生效（含引擎失败回落 Lanczos 的页）；webtoon 原始尺寸
                         // 模式 1:1 显示无缩小、回缩只会丢细节，跳过。
                         // Komiho (2027-01-02): 分块页跳过 —— 块列表按 2x 宽度整块显示，
@@ -392,8 +393,7 @@ class TachiyomiImageDecoder(private val resources: ImageSource, private val opti
                         // -Millis<0、enhanced=false ⇒ 预解码路径的角标恒显示「跳过」，该页还被
                         // 当成「未增强」反复补算。表现就是「CPU 增强偶然一直 skip」。
                         if (enhanceOk) {
-                            EnhanceTimings.put(
-                                options.pageIndex,
+                            options.enhanceMeta?.put(
                                 (android.os.SystemClock.uptimeMillis() - decodeStart) -
                                     gpuWaitMs.coerceAtLeast(0L),
                             )

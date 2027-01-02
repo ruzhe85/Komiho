@@ -282,11 +282,14 @@ object MihonSyEnhancer {
         onComplete: ((enhanced: Boolean, elapsedMillis: Long, gpuWaitMillis: Long) -> Unit)? = null,
         sourceTag: String = "",
         pageIndex: Int = -1,
+        // Komiho (2027-01-02): P2 —— 增强回执显式 meta（挂 ReaderPage）；null = 页号无效，
+        // skip/interrupted 登记全部忽略（与旧全局 EnhanceTimings 对 -1 的行为一致）。
+        meta: EnhanceMeta? = null,
     ): Bitmap? {
         val start = SystemClock.uptimeMillis()
         if (input.isRecycled) {
             // Komiho: 什么都没做 —— 角标记成 skip，别落回 engineLabel 的默认值 CPU OK。
-            EnhanceTimings.markSkipped(pageIndex)
+            meta?.markSkipped()
             onComplete?.invoke(false, SystemClock.uptimeMillis() - start, 0L)
             return null
         }
@@ -294,7 +297,7 @@ object MihonSyEnhancer {
         // (can produce all-black frames on some devices). Decode-time enhancement runs
         // on software bitmaps, so a HARDWARE input simply skips enhancement.
         if (input.config == Bitmap.Config.HARDWARE) {
-            EnhanceTimings.markSkipped(pageIndex)
+            meta?.markSkipped()
             onComplete?.invoke(false, SystemClock.uptimeMillis() - start, 0L)
             return null
         }
@@ -306,7 +309,7 @@ object MihonSyEnhancer {
         // 登记 markInterrupted 让停稳后的停顿补算能接上（与「被抢占」同一条兜底链路）。
         val isVisiblePage = pageIndex >= 0 && pageIndex == Waifu2x.visiblePageIndex
         if (!EnhanceBurst.allows(isVisiblePage)) {
-            EnhanceTimings.markInterrupted(pageIndex)
+            meta?.markInterrupted()
             onComplete?.invoke(false, SystemClock.uptimeMillis() - start, 0L)
             return null
         }
@@ -335,7 +338,7 @@ object MihonSyEnhancer {
             }
             onComplete?.invoke(false, SystemClock.uptimeMillis() - start, 0L)
             // Komiho: 这一页没有引擎参与，角标要显示 skip 而不是 CPU OK。
-            EnhanceTimings.markSkipped(pageIndex)
+            meta?.markSkipped()
             return null
         }
 
@@ -422,7 +425,7 @@ object MihonSyEnhancer {
                 if (segmentLongStrip) {
                     enhanceSegmentedStrip(src, preferences, sourceTag, gpuTiming, pageIndex)
                 } else {
-                    enhanceWithGpu(src, preferences, sourceTag, gpuTiming, pageIndex)
+                    enhanceWithGpu(src, preferences, sourceTag, gpuTiming, pageIndex, meta)
                 }
             }
 
@@ -430,7 +433,7 @@ object MihonSyEnhancer {
         }
         if (result == null && segmentLongStrip) {
             // 分段失败/被抢占：登记可重试（原图保留），与 enhanceWithGpu 失败路径同口径。
-            EnhanceTimings.markInterrupted(pageIndex)
+            meta?.markInterrupted()
         }
         // 降噪产物只被本次增强消费（下游返回的都是新位图，见 enhanceWithGpu / 重采样），
         // 及时回收，避免大图滞留到 GC。仅当 src 是新位图（≠ input）且不是最终返回对象时回收。
@@ -1263,6 +1266,7 @@ object MihonSyEnhancer {
         sourceTag: String = "",
         timing: Waifu2x.Timing? = null,
         pageIndex: Int = -1,
+        meta: EnhanceMeta? = null,
     ): Bitmap? {
         if (Waifu2x.isSupported) {
             // Komiho: model and tile geometry are user preferences. Both are pushed before
@@ -1309,7 +1313,7 @@ object MihonSyEnhancer {
                 // （单槽）会被下一次推理清掉，几百毫秒后停顿补算再来查必然为 false（issue #8：
                 // 兜底因此从未生效）。登记后：这份降级结果会被判为「可重试」而不进预处理缓存，
                 // 角标如实显示跳过，停顿时 holder 还能补算一次。
-                EnhanceTimings.markInterrupted(pageIndex)
+                meta?.markInterrupted()
                 if (pageIndex < 0 || pageIndex != Waifu2x.visiblePageIndex) {
                     // Komiho (2026-10-01): 被抢占的**非可见页**不跑 CPU 兜底 —— 那一整幅重采样要占住
                     // CPU 0.5~1 秒（还会和别的页的增强抢核），而这一页之所以被打断，正是因为可见页
@@ -1358,7 +1362,7 @@ object MihonSyEnhancer {
         //     （见 [Waifu2x.isModelSupported]），不该用兜底把它掩盖成「看起来在跑」。
         // 这里登记「可重试」→ 停稳后由 `PagerPageHolder.maybeReEnhance` 补算。
         // CPU 重采样档（mode 2/3）是用户显式选择的另一条分支，不经过这里。
-        EnhanceTimings.markInterrupted(pageIndex)
+        meta?.markInterrupted()
         return null
     }
 

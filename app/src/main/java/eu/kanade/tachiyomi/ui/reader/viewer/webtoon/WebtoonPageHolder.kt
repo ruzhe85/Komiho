@@ -63,7 +63,7 @@ class WebtoonPageHolder(
 
     /**
      * Komiho (2027-01-01): 当前显示位图是否「终态图」的真值（P0#2）—— 即无需再跑增强：
-     * 真增强成功（EnhanceTimings 有耗时）或永久跳过（尺寸门 / HARDWARE 输入，重算也只会被
+     * 真增强成功（页 meta EnhanceMeta 有耗时）或永久跳过（尺寸门 / HARDWARE 输入，重算也只会被
      * 同一道门挡回来）。注意 [ReaderPageImageView.currentImageEnhanced] 对 skipped 也为 true，
      * 所以命名为 Final 而非 Enhanced，避免把「跳过但已是终态」误读成「被增强过」。
      *
@@ -436,6 +436,7 @@ class WebtoonPageHolder(
             displayedEnhancedOverride = true
             withUIContext {
                 frame.pageIndex = currentPage.index
+                frame.enhanceMeta = currentPage.enhanceMeta
                 frame.pageBackground = null
                 frame.setChunks(strip)
                 frame.setKnownEnhanceStatus(viewer.panelEnhanceStatusForPage(currentPage.index))
@@ -469,6 +470,7 @@ class WebtoonPageHolder(
             displayedEnhancedOverride = handoff.enhanced
             withUIContext {
                 frame.pageIndex = currentPage.index
+                frame.enhanceMeta = currentPage.enhanceMeta
                 frame.pageBackground = null
                 // 分镜收编的位图可能仍是本 holder 的 SSIV 正在显示的对象；
                 // 再 setImage 会让 SSIV 先 recycle 当前位图，导致退出分镜直接黑屏。
@@ -507,6 +509,7 @@ class WebtoonPageHolder(
                 displayedEnhancedOverride = true
                 withUIContext {
                     frame.pageIndex = currentPage.index
+                    frame.enhanceMeta = currentPage.enhanceMeta
                     frame.pageBackground = null
                     if (frame.displayedBitmap() !== cached) {
                         frame.setImage(BitmapDrawable(frame.resources, cached), imageConfig())
@@ -548,6 +551,7 @@ class WebtoonPageHolder(
                             viewWidth = metrics.widthPixels,
                             viewHeight = metrics.heightPixels,
                             pageIndex = currentPage.index,
+                            meta = currentPage.enhanceMeta,
                         )
                     }
                 }.getOrNull()
@@ -560,6 +564,7 @@ class WebtoonPageHolder(
                 }
                 withUIContext {
                     frame.pageIndex = currentPage.index
+                    frame.enhanceMeta = currentPage.enhanceMeta
                     frame.pageBackground = null
                     frame.setImage(BitmapDrawable(frame.resources, bitmap), imageConfig())
                     removeErrorLayout()
@@ -605,6 +610,7 @@ class WebtoonPageHolder(
             withUIContext {
                 // Komiho 诊断：条漫页号（条漫不走 PagerPreparedCache，来源只会是 holder）。
                 frame.pageIndex = page?.index ?: -1
+                frame.enhanceMeta = page?.enhanceMeta
                 frame.setImage(
                     source,
                     isAnimated,

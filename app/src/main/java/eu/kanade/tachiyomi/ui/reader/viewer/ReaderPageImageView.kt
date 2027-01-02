@@ -359,6 +359,13 @@ open class ReaderPageImageView @JvmOverloads constructor(
     var pageIndex: Int = -1
 
     /**
+     * Komiho (2027-01-02): P2 —— 增强回执显式 meta（挂 ReaderPage，见 [eu.kanade.tachiyomi.util.EnhanceMeta]），
+     * 由 holder 在写 [pageIndex] 的同时一并写入。仅当 [pageIndex] >= 0 时随请求携带；
+     * -1（pager 现场解码路径的历史行为）保持不携带，回执语义与旧全局 EnhanceTimings 一致。
+     */
+    var enhanceMeta: eu.kanade.tachiyomi.util.EnhanceMeta? = null
+
+    /**
      * Komiho: 标记此页由系统渲染兜底产出位图（如 PDF 渲染页），无需再做图像增强。
      * 由 holder 在调用 setImage 时通过参数写入，避免对已成位图的页做无谓 2x 放大。
      */
@@ -927,6 +934,11 @@ open class ReaderPageImageView @JvmOverloads constructor(
                 // Komiho (2027-01-02): P1#5-P2 —— 每个请求独立的块槽（onSuccess 闭包捕获），
                 // 旧请求被取消后迟到写槽也不会串到新请求。
                 val chunkReqSlot = ChunkStripSlot()
+                // Komiho (2027-01-02): P2 —— 回执 meta 与请求一一对应；页号无效时不携带
+                // （解码器/增强器对 null meta 全部忽略，与旧全局 map 对 -1 的行为一致）。
+                val requestMeta = this@ReaderPageImageView.pageIndex
+                    .takeIf { it >= 0 }
+                    ?.let { this@ReaderPageImageView.enhanceMeta }
                 // Komiho (2027-01-02): P1#6-⑤ 三路解码合一 —— 请求参数统一由
                 // webtoonDecodeRequestBuilder 构建（与分镜补算同源，消除参数漂移）。
                 val request = eu.kanade.tachiyomi.data.coil.webtoonDecodeRequestBuilder(
@@ -953,6 +965,7 @@ open class ReaderPageImageView @JvmOverloads constructor(
                         } else {
                             null
                         },
+                        enhanceMeta = requestMeta,
                     ),
                 )
                     .target(
@@ -1011,8 +1024,12 @@ open class ReaderPageImageView @JvmOverloads constructor(
                             // 登记成 skip。角标必须显示 skip —— 否则会落回 engineLabel 的默认值
                             // `CPU OK`，看着像 CPU 做过增强（实测 1600×10064 这类大图就是如此）。
                             // Komiho (2027-01-02): P1#6-⑤ —— skip/计时/打断三态统一从
-                            // consumeWebtoonDecodeOutcome 消费（与分镜补算同源）。
-                            val outcome = eu.kanade.tachiyomi.data.coil.consumeWebtoonDecodeOutcome(pageIndex)
+                            // consumeWebtoonDecodeOutcome 消费（与分镜补算同源）；
+                            // P2 起读本请求携带的显式 meta（挂在 ReaderPage 上）。
+                            val outcome = eu.kanade.tachiyomi.data.coil.consumeWebtoonDecodeOutcome(
+                                pageIndex,
+                                requestMeta,
+                            )
                             currentImageEnhanced = outcome.enhanced
                             onDecodeCompleted?.invoke(outcome.enhanced, outcome.aborted)
                             showEnhancementOutcome(

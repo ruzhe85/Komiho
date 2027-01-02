@@ -7,7 +7,6 @@ import coil3.request.crossfade
 import coil3.size.Precision
 import coil3.size.Size
 import coil3.size.SizeResolver
-import eu.kanade.tachiyomi.util.EnhanceTimings
 import eu.kanade.tachiyomi.util.waifu2x.Waifu2x
 import okio.BufferedSource
 
@@ -41,6 +40,8 @@ data class WebtoonDecodeRequestParams(
     val size: Size? = null,
     /** 分块槽（超长页产出块列表）；null = 不分块（原始尺寸 / 非条漫）。 */
     val chunkSlot: ChunkStripSlot? = null,
+    /** 增强回执显式 meta（挂 ReaderPage 上）；null = 页号无效，解码器不登记回执。 */
+    val enhanceMeta: eu.kanade.tachiyomi.util.EnhanceMeta? = null,
 )
 
 fun webtoonDecodeRequestBuilder(
@@ -58,6 +59,7 @@ fun webtoonDecodeRequestBuilder(
         .pageIndex(params.pageIndex)
         .panelDecode(params.panelDecode)
         .chunkStripSlot(params.chunkSlot)
+        .enhanceMeta(params.enhanceMeta)
         .also { builder ->
             params.sizeResolver?.let { builder.size(it) }
             params.size?.let { builder.size(it) }
@@ -82,14 +84,19 @@ data class WebtoonDecodeOutcome(
     val timingMillis: Long?,
 )
 
-fun consumeWebtoonDecodeOutcome(pageIndex: Int): WebtoonDecodeOutcome {
-    val skipped = EnhanceTimings.takeSkipped(pageIndex)
-    val timing = EnhanceTimings.take(pageIndex)
-    // Komiho (2026-10-16): 判据加上应用层登记（EnhanceTimings.hasInterrupted，由增强器在
+fun consumeWebtoonDecodeOutcome(
+    pageIndex: Int,
+    meta: eu.kanade.tachiyomi.util.EnhanceMeta?,
+): WebtoonDecodeOutcome {
+    // Komiho (2027-01-02): P2 —— meta 挂 ReaderPage；null（页号无效 -1）时三态全空，
+    // 与旧全局 EnhanceTimings 对 -1 的忽略行为一致。
+    val skipped = meta?.takeSkipped() == true
+    val timing = meta?.takeTiming()
+    // Komiho (2026-10-16): 判据加上应用层登记（EnhanceMeta.hasInterrupted，由增强器在
     // 抢占当场写入、按页保留）——原生那一个单槽会被下一次推理清掉。这里只读不消费：
     // hasInterrupted 保留，供 holder 的停顿补算兜底继续使用。
     val aborted = !skipped && timing == null &&
-        (EnhanceTimings.hasInterrupted(pageIndex) || Waifu2x.wasAborted(pageIndex))
+        (meta?.hasInterrupted() == true || Waifu2x.wasAborted(pageIndex))
     return WebtoonDecodeOutcome(
         enhanced = timing != null || skipped,
         skipped = skipped,

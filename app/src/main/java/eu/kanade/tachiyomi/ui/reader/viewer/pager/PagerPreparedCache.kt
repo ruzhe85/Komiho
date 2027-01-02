@@ -21,7 +21,6 @@ import eu.kanade.tachiyomi.ui.reader.model.ReaderPage
 import eu.kanade.tachiyomi.ui.reader.setting.ReaderPreferences
 import eu.kanade.tachiyomi.util.PdfRenderPostProcess
 import eu.kanade.tachiyomi.ui.reader.viewer.isStandardImageStream
-import eu.kanade.tachiyomi.util.EnhanceTimings
 import kotlinx.coroutines.CompletableDeferred
 import logcat.LogPriority
 import okio.Buffer
@@ -77,7 +76,7 @@ class PagerPreparedPage(
     val enhanced: Boolean = false,
     /**
      * Komiho (2026-10-16): 这份**未增强**的结果是「被抢占」造成的 ⇒ **可重试**、不该当终态。
-     * 由 `finishLayout` 依 `EnhanceTimings.hasInterrupted`（抢占当场登记、按页保留）判定。
+     * 由 `finishLayout` 依 `EnhanceMeta.hasInterrupted`（抢占当场登记、按页保留）判定。
      *
      * 这类结果**不写入 [PagerPreparedCache]**（收口在 `put`）：它只是临时产物，回翻/停顿后应当
      * 重新预解码再跑一次 NPU。否则会复现 issue #8 —— 「翻回被跳过的页还是原图，只有退出漫画
@@ -87,6 +86,12 @@ class PagerPreparedPage(
      * `layoutApplied=false`）一律 false —— 那些页重算也只会被同一道门挡回来，照旧缓存。
      */
     val retryable: Boolean = false,
+    /**
+     * Komiho (2027-01-02): P2 —— 本次预解码请求携带的增强回执 meta（挂 ReaderPage）。
+     * holder 的角标路径（不走 Coil 回调）据此消费 `takeSkipped`，语义与旧全局
+     * EnhanceTimings 一致；null = 未走预解码请求（无标记可消费）。
+     */
+    val enhanceMeta: eu.kanade.tachiyomi.util.EnhanceMeta? = null,
 )
 
 /**
@@ -282,6 +287,7 @@ object PagerPagePreparer {
                                 viewWidth = viewWidth,
                                 viewHeight = viewHeight,
                                 pageIndex = page.index,
+                                meta = page.enhanceMeta,
                             )
                         }
                     }.getOrNull()
@@ -305,6 +311,8 @@ object PagerPagePreparer {
                             // enhanced=true：源字节为空，不能让「停顿补算」拿空 buffer 去重建。
                             enhanced = true,
                             retryable = false,
+                            // P2：PDF 旁路的 skip 标记也挂在页 meta 上，角标消费用。
+                            enhanceMeta = page.enhanceMeta,
                         )
                     }
                 }
@@ -338,7 +346,7 @@ object PagerPagePreparer {
                             enhanceElapsedMillis = -1L,
                             layoutApplied = false,
                         )
-                    finishLayout(viewer, itemSource, isAnimated, enhancementMode, config, page.index, page.skipEnhance)
+                    finishLayout(viewer, itemSource, isAnimated, enhancementMode, config, page.index, page.skipEnhance, page.enhanceMeta)
                 } else {
                     val itemSource = mergePure(viewer, page, extraPage, source1, source2, isAnimated, viewHeight)
                     if (itemSource == null) {
@@ -355,7 +363,7 @@ object PagerPagePreparer {
                             layoutApplied = false,
                         )
                     } else {
-                        finishLayout(viewer, itemSource, isAnimated, enhancementMode, config, page.index, page.skipEnhance)
+                        finishLayout(viewer, itemSource, isAnimated, enhancementMode, config, page.index, page.skipEnhance, page.enhanceMeta)
                     }
                 }
             } catch (e: kotlin.coroutines.cancellation.CancellationException) {
@@ -376,6 +384,7 @@ object PagerPagePreparer {
         config: PagerConfig,
         pageIndex: Int,
         skipEnhance: Boolean,
+        meta: eu.kanade.tachiyomi.util.EnhanceMeta?,
     ): PagerPreparedPage {
         val background = if (!isAnimated) {
             ImageUtil.pageBackground(viewer.activity, itemSource, config.automaticBackground)
@@ -391,21 +400,22 @@ object PagerPagePreparer {
             config.imageCropBorders,
             pageIndex,
             skipEnhance,
+            meta,
         )
         // Komiho: 角标口径 —— 优先用解码器登记的「解码 + 增强实际计算耗时」（已剔除等锁与
-        // 线程排队，见 EnhanceTimings）；取不到才回退旧口径（Coil 外层墙钟，含排队会虚高，
+        // 线程排队，见 EnhanceMeta）；取不到才回退旧口径（Coil 外层墙钟，含排队会虚高，
         // 实测同一页可被显示成 6.9s / 12.1s，而实际只花 2.7s）。
         // Komiho (2026-10-13): 这份计时**只有增强成功才登记**（见 TachiyomiImageDecoder），
         // 所以 pureEnhanceMs != null 等价于「这幅位图真增强过」。被抢占打断（abort）的页
         // 两者皆空：enhanceElapsedMillis 置 -1（角标显示跳过），enhanced=false 供 holder 补算。
-        val pureEnhanceMs = EnhanceTimings.take(pageIndex)
+        val pureEnhanceMs = meta?.takeTiming()
         val enhancedOk = pureEnhanceMs != null
         // Komiho (2026-10-16): 「可重试的降级」= 有图可出但没增强，且这次没增强是**被抢占**造成的
-        // （`EnhanceTimings.markInterrupted` 由 MihonSyEnhancer 在抢占当场登记、按页保留），
+        // （`EnhanceMeta.markInterrupted` 由 MihonSyEnhancer 在抢占当场登记、按页保留），
         // 同时也不是「永久跳过」（尺寸门 / HARDWARE / 输入已回收）。这类结果不写缓存。
         // 注意这里两个查询都是**只读**：标记的消费留给 holder 的停顿补算与角标，不能被这里吃掉。
         val retryable = bitmap != null && !enhancedOk &&
-            EnhanceTimings.hasInterrupted(pageIndex) && !EnhanceTimings.hasSkipped(pageIndex)
+            meta?.hasInterrupted() == true && meta?.hasSkipped() != true
         return PagerPreparedPage(
             source = itemSource,
             source2 = null,
@@ -414,6 +424,7 @@ object PagerPagePreparer {
             decodedBitmap = bitmap,
             enhancementMode = enhancementMode,
             cropBorders = config.imageCropBorders,
+            enhanceMeta = meta,
             enhanceElapsedMillis = if (bitmap != null && enhancedOk) {
                 pureEnhanceMs ?: (android.os.SystemClock.uptimeMillis() - decodeStart)
             } else {
@@ -526,6 +537,7 @@ object PagerPagePreparer {
         cropBorders: Boolean,
         pageIndex: Int,
         skipEnhance: Boolean,
+        meta: eu.kanade.tachiyomi.util.EnhanceMeta?,
     ): Bitmap? {
         // Komiho: E-Ink 灰阶化也要走预解码 —— 否则预热产出的位图与 holder 请求产出的
         // 不是同一张，首帧会先闪一下未灰阶化的图再跳一次。
@@ -555,6 +567,7 @@ object PagerPagePreparer {
                 // Komiho 诊断：标出「这是预载请求」+ 页号，便于与 holder 侧请求区分。
                 .prewarm(true)
                 .pageIndex(pageIndex)
+                .enhanceMeta(meta)
                 .size(width, height)
                 .precision(Precision.INEXACT)
                 .cropBorders(cropBorders)

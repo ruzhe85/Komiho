@@ -31,7 +31,7 @@ private const val TAG = "EnhanceBurst"
  * - 非 burst：一律放行；
  * - burst 中：只有「当前可见页 + 处于放行窗口内」的请求能过，其余（预载、邻居页、
  *   刚翻过去的那页）全部跳过；
- * - 被跳过的请求由调用方登记 [EnhanceTimings.markInterrupted]，停稳后由
+ * - 被跳过的请求由调用方登记 EnhanceMeta.markInterrupted，停稳后由
  *   `PagerPageHolder.maybeReEnhance` 补算 —— 与“被抢占”走同一条兜底链路。
  *
  * 全部是内存里的几个 `Long`，无锁、无定时器、无分配。

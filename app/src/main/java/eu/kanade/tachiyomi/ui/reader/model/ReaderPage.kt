@@ -48,4 +48,11 @@ open class ReaderPage(
      * （实测编码 250–470ms/页 + 解码 ~40ms/页）。返回 null（渲染失败）时调用方回落原字节路径。
      */
     var preRenderedBitmap: (() -> android.graphics.Bitmap?)? = null
+
+    /**
+     * Komiho (2027-01-02): P2 —— 增强回执显式 meta（纯计算耗时 / skip / interrupted，
+     * 见 [eu.kanade.tachiyomi.util.EnhanceMeta]）。随页对象生命周期：章节重载生成新
+     * Page 对象即自然失效，不再有「全局 map 按页号串号/残留」的问题。
+     */
+    val enhanceMeta = eu.kanade.tachiyomi.util.EnhanceMeta()
 }

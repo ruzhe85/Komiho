@@ -21,7 +21,6 @@ import eu.kanade.tachiyomi.ui.reader.viewer.ReaderPageImageView
 import eu.kanade.tachiyomi.ui.reader.viewer.ReaderProgressIndicator
 import eu.kanade.tachiyomi.ui.webview.WebViewActivity
 import eu.kanade.tachiyomi.util.EnhanceBurst
-import eu.kanade.tachiyomi.util.EnhanceTimings
 import eu.kanade.tachiyomi.widget.ViewPagerAdapter
 import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.get
@@ -242,7 +241,7 @@ class PagerPageHolder(
      *
      * 闸门（缺一不可）：
      * - 增强开着（mode != 0 或降噪开着）、非动图、非 skipEnhance 页；
-     * - [EnhanceTimings.hasInterrupted] 为真——只有**真被抢占过**的页才有这份登记（尺寸门 /
+     * - 页 meta（EnhanceMeta）hasInterrupted 为真——只有**真被抢占过**的页才有这份登记（尺寸门 /
      *   HARDWARE / 引擎失败等永久跳过不会登记），且真正动手时消费掉，天然防循环；
      * - 仍是当前页（快速翻页时只为停下的那一页补算，不形成重试风暴）；
      * - 没有已在飞的补算。
@@ -272,9 +271,9 @@ class PagerPageHolder(
         // 从未生效（issue #8 日志里 `Waifu2xReEnhance` 出现 0 次）。
         // 消费放在**其余闸门都通过之后**：否则一次「不满足条件」的检查就把标记吃掉，
         // 之后真需要补算时反倒读不到了。
-        if (!EnhanceTimings.hasInterrupted(page.index)) return
+        if (!page.enhanceMeta.hasInterrupted()) return
         if (!viewer.isCurrentItem(item)) return
-        EnhanceTimings.takeInterrupted(page.index)
+        page.enhanceMeta.takeInterrupted()
         reEnhanceInFlight = true
         reEnhanceAttempts++
         // 作废预处理缓存里那份未增强位图 + 放行 already-rendered 守卫：否则回翻再命中
@@ -765,6 +764,8 @@ class PagerPageHolder(
             // 4) 补跑失败才回退完整旧管线 prepareLegacy（从流重新读取）。
             // Komiho 诊断：把页号写到 view 上（供增强日志区分为第几页），并记下是否命中预载结果。
             pageIndex = page.index
+            // Komiho (2027-01-02): P2 —— 增强回执 meta 一并挂上（现场解码请求据此登记）。
+            enhanceMeta = page.enhanceMeta
             val prepareGeneration = viewer.preparedCache.snapshotGeneration()
             var prepared = viewer.preparedCache.get(key)
             val prewarmHit = prepared != null
@@ -857,7 +858,7 @@ class PagerPageHolder(
                     // 已解到位图等），角标要显示 SKIP 而不是 CPU OK。这条路径不走 Coil 解码，
                     // 因此顺手把 skip 标记消费掉，避免陈旧标记残留、误标后续同号页。
                     val enhancementSkipped = result.enhanceElapsedMillis < 0 ||
-                        EnhanceTimings.takeSkipped(pageIndex)
+                        result.enhanceMeta?.takeSkipped() == true
                     showEnhancementOutcome(
                         success = !enhancementSkipped,
                         elapsedMillis = result.enhanceElapsedMillis,
